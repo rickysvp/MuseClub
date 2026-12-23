@@ -32,6 +32,17 @@ pub struct AppState {
 pub fn run() {
   tauri::Builder::default()
     .setup(|app| {
+      // debug 构建允许用 MUSE_DATA_DIR 指到临时目录（截图「无账号」空态用），
+      // release 永远走真实的 app_data_dir，不引入任何外部可控路径。
+      #[cfg(debug_assertions)]
+      let data_dir = match std::env::var("MUSE_DATA_DIR") {
+        Ok(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
+        _ => app
+          .path()
+          .app_data_dir()
+          .map_err(|e| format!("取应用数据目录失败: {e}"))?,
+      };
+      #[cfg(not(debug_assertions))]
       let data_dir = app
         .path()
         .app_data_dir()
