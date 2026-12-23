@@ -21,6 +21,9 @@ pub struct Account {
   pub id: String,
   pub alias: String,
   pub proxy_url: Option<String>,
+  /// cookie 头的不可逆指纹（sha256 前 8 字符），只用于在 UI 上区分「这是不是同一个 cookie」。
+  #[serde(default)]
+  pub cookie_fingerprint: Option<String>,
   pub auth_state: String,
   pub quota_used: Option<i64>,
   pub quota_total: Option<i64>,
@@ -45,6 +48,9 @@ pub struct Message {
 pub struct Settings {
   pub poll_interval_minutes: u32,
   pub global_concurrency: u32,
+  /// 没有配置出口的账号是否允许直连。debug 构建默认开（本地自测要能跑），
+  /// release 构建默认关（生产 fail-closed）。也可以被 `MUSE_ALLOW_DIRECT` 覆盖。
+  pub allow_direct: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +58,7 @@ impl Default for Settings {
     Self {
       poll_interval_minutes: 15,
       global_concurrency: 1,
+      allow_direct: cfg!(debug_assertions),
     }
   }
 }
@@ -61,6 +68,7 @@ impl Default for Settings {
 pub struct SettingsPatch {
   pub poll_interval_minutes: Option<u32>,
   pub global_concurrency: Option<u32>,
+  pub allow_direct: Option<bool>,
 }
 
 pub struct Store {
@@ -70,6 +78,15 @@ pub struct Store {
 
 fn map_err<E: std::fmt::Display>(err: E) -> String {
   err.to_string()
+}
+
+/// cookie 头 → 不可逆指纹（sha256 前 8 个 hex 字符）。同一个 cookie 永远同一个指纹。
+pub fn cookie_fingerprint(cookie: &str) -> String {
+  use sha2::{Digest, Sha256};
+  let mut hasher = Sha256::new();
+  hasher.update(cookie.trim().as_bytes());
+  let digest = hasher.finalize();
+  digest[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Store {
@@ -120,25 +137,37 @@ impl Store {
     let mut stmt = conn
       .prepare(
         "SELECT id, alias, proxy_url, auth_state, quota_used, quota_total, quota_reset_at, \
-         last_checked_at, created_at FROM accounts ORDER BY created_at ASC",
+         last_checked_at, created_at, cookie_enc FROM accounts ORDER BY created_at ASC",
       )
       .map_err(map_err)?;
     let rows = stmt
       .query_map([], |row| {
-        Ok(Account {
+        let account = Account {
           id: row.get(0)?,
           alias: row.get(1)?,
           proxy_url: row.get(2)?,
+          cookie_fingerprint: None,
           auth_state: row.get(3)?,
           quota_used: row.get(4)?,
           quota_total: row.get(5)?,
           quota_reset_at: row.get(6)?,
           last_checked_at: row.get(7)?,
           created_at: row.get(8)?,
-        })
+        };
+        let blob: Option<Vec<u8>> = row.get(9)?;
+        Ok((account, blob))
       })
       .map_err(map_err)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+    let mut out = Vec::new();
+    for row in rows {
+      let (mut account, blob) = row.map_err(map_err)?;
+      // 指纹要求「能解密」才给：解不开就当没有（不要在这里把 cookie 泄漏成错误信息）。
+      account.cookie_fingerprint = blob
+        .and_then(|raw| self.cipher.open(&raw).ok())
+        .map(|cookie| cookie_fingerprint(&cookie));
+      out.push(account);
+    }
+    Ok(out)
   }
 
   pub fn get_account(&self, id: &str) -> Result<Option<Account>, String> {
@@ -172,6 +201,13 @@ impl Store {
     cookie: &str,
     proxy_url: &str,
   ) -> Result<Account, String> {
+    // 空字符串统一落成 NULL：UI 侧「没有出口」就是 null，不是 ""。
+    let proxy_url = proxy_url.trim();
+    let proxy_url: Option<&str> = if proxy_url.is_empty() {
+      None
+    } else {
+      Some(proxy_url)
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let sealed = self
@@ -228,6 +264,8 @@ impl Store {
           .map_err(map_err)?;
       }
       if let Some(proxy) = proxy_url {
+        let proxy = proxy.trim();
+        let proxy: Option<&str> = if proxy.is_empty() { None } else { Some(proxy) };
         conn
           .execute(
             "UPDATE accounts SET proxy_url = ?2 WHERE id = ?1",
@@ -361,6 +399,9 @@ impl Store {
               settings.global_concurrency = v.clamp(1, 3);
             }
           }
+          "allow_direct" => {
+            settings.allow_direct = row.1 == "1" || row.1.eq_ignore_ascii_case("true");
+          }
           _ => {}
         }
       }
@@ -376,6 +417,9 @@ impl Store {
     if let Some(v) = patch.global_concurrency {
       current.global_concurrency = v.clamp(1, 3);
     }
+    if let Some(v) = patch.allow_direct {
+      current.allow_direct = v;
+    }
     {
       let conn = self.lock();
       for (key, value) in [
@@ -384,6 +428,10 @@ impl Store {
           current.poll_interval_minutes.to_string(),
         ),
         ("global_concurrency", current.global_concurrency.to_string()),
+        (
+          "allow_direct",
+          if current.allow_direct { "1" } else { "0" }.to_string(),
+        ),
       ] {
         conn
           .execute(
@@ -523,10 +571,41 @@ mod tests {
       .set_settings(&SettingsPatch {
         poll_interval_minutes: Some(1),
         global_concurrency: Some(9),
+        allow_direct: Some(true),
       })
       .unwrap();
     assert_eq!(s.poll_interval_minutes, 5);
     assert_eq!(s.global_concurrency, 3);
+    assert!(s.allow_direct);
+  }
+
+  #[test]
+  fn cookie_fingerprint_is_stable_and_distinguishes_accounts() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store.insert_account("a", "sid=AAA", "").unwrap();
+    let b = store.insert_account("b", "sid=BBB", "").unwrap();
+    assert_eq!(a.cookie_fingerprint, Some(cookie_fingerprint("sid=AAA")));
+    assert_ne!(a.cookie_fingerprint, b.cookie_fingerprint);
+    // 改 cookie 后指纹跟着变
+    let updated = store
+      .update_account(&a.id, None, Some("sid=CCC"), None)
+      .unwrap();
+    assert_eq!(
+      updated.cookie_fingerprint,
+      Some(cookie_fingerprint("sid=CCC"))
+    );
+  }
+
+  /// 空代理要落成 NULL（UI 侧「没有出口」= null），不能留空字符串。
+  #[test]
+  fn empty_proxy_is_stored_as_null() {
+    let store = Store::open_in_memory().unwrap();
+    let account = store.insert_account("a", "c1", "   ").unwrap();
+    assert_eq!(account.proxy_url, None);
+    let cleared = store
+      .update_account(&account.id, None, None, Some(""))
+      .unwrap();
+    assert_eq!(cleared.proxy_url, None);
   }
 
   #[test]

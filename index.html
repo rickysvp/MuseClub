@@ -15,9 +15,10 @@
           <button id="btn-add" class="ghost" title="新增账号">+</button>
         </header>
         <input id="filter" class="filter" type="search" placeholder="搜索账号" autocomplete="off" />
+        <button id="btn-login" class="login-btn">登录新账号</button>
         <ul id="account-list" class="account-list"></ul>
         <footer class="sidebar-foot">
-          <span id="egress-mode" class="dim">出口：严格（fail-closed）</span>
+          <span id="egress-mode" class="dim">出口：—</span>
           <button id="btn-settings" class="ghost" title="设置">⚙</button>
         </footer>
       </aside>
@@ -36,6 +37,9 @@
               <button id="btn-status" class="ghost">刷新状态</button>
             </div>
           </header>
+          <p id="egress-warning" class="banner warn" hidden>
+            ⚠ 未配置出口，直连中：这个账号和「登录时那台机器」绑得最死，正式使用请给它配固定代理。
+          </p>
           <div id="messages" class="messages" aria-live="polite"></div>
           <form id="composer" class="composer">
             <textarea id="prompt" rows="3" placeholder="输入消息，⌘↵ 发送"></textarea>
@@ -51,12 +55,24 @@
           <h2 id="dialog-title">新增账号</h2>
           <label>别名<input id="f-alias" required maxlength="40" placeholder="例如：主号" /></label>
           <label>Cookie<input id="f-cookie" required placeholder="粘贴 muse.ai 的 Cookie 串" /></label>
-          <label>出口代理<input id="f-proxy" required placeholder="socks5h://user:pass@host:port 或 http://host:port" /></label>
-          <p class="dim small">出口为必填：没有代理的账号不允许发送（杜绝直连回退）。</p>
+          <label>出口代理（可留空）<input id="f-proxy" placeholder="socks5h://user:pass@host:port（留空 = 直连）" /></label>
+          <p class="dim small">留空则直连并在界面上标警告；填了代理就不再走直连（fail-closed 不回退）。</p>
           <p id="form-error" class="error" hidden></p>
           <menu>
             <button value="cancel" class="ghost" formnovalidate>取消</button>
             <button type="submit" value="ok" class="primary">保存</button>
+          </menu>
+        </form>
+      </dialog>
+      <dialog id="login-dialog" class="dialog">
+        <form id="login-form" method="dialog">
+          <h2>登录新账号</h2>
+          <label>别名<input id="l-alias" required maxlength="40" placeholder="例如：主号" /></label>
+          <p id="login-status" class="dim small">点「开始登录」后会弹出一个独立窗口，在里面登录 muse.ai 即可。</p>
+          <p id="login-error" class="error" hidden></p>
+          <menu>
+            <button id="btn-login-cancel" value="cancel" class="ghost" formnovalidate>取消</button>
+            <button id="btn-login-go" type="button" class="primary">开始登录</button>
           </menu>
         </form>
       </dialog>
@@ -65,7 +81,8 @@
           <h2>设置</h2>
           <label>状态轮询间隔（分钟）<input id="f-poll" type="number" min="5" max="240" step="1" /></label>
           <label>全局并发（1 = 严格串行）<input id="f-concurrency" type="number" min="1" max="3" step="1" /></label>
-          <p class="dim small">Task 0 只持久化，调度器在 Task 2 接上真实动作。</p>
+          <label class="check"><input id="f-allow-direct" type="checkbox" />允许直连（未配置出口的账号直接打上游）</label>
+          <p class="dim small">debug 构建默认开、release 构建默认关（生产 fail-closed）。</p>
           <menu>
             <button value="cancel" class="ghost" formnovalidate>取消</button>
             <button type="submit" value="ok" class="primary">保存</button>

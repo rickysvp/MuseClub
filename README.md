@@ -8,28 +8,31 @@
 
 ---
 
-## 当前进度：Task 0 完成（v0.0.1）
+## 当前进度：应用内登录已落地（v0.0.1 + login）
 
-Task 0 的五个动作全部落地，且都跑过：
+三件硬需求都已实现，前端/后端/打包全跑过：
 
-| 动作 | 结果 |
+| 需求 | 实现 |
 |---|---|
-| 建仓库 + Tauri 骨架 + 删示例代码 | `npm run tauri dev` 出空窗口（已实跑，日志 `[boot] data_dir=…`） |
-| 13 个依赖 + `rustfmt.toml` + clippy 零警告 | `cargo clippy --all-targets -- -D warnings` 通过 |
-| 移植协议层（先保住 `auth_check` / `fetch_account_status`） | `muse/legacy.rs` 已编过，`invalidate_account_caches` 的全表清除已修 |
-| 5 条线格式帧存 `tests/fixtures/` + golden test | 5 条 fixture、7 个契约测试，`cargo test` 34 通过 |
-| CI：`typecheck + clippy + test` | `.github/workflows/ci.yml`，另加代码预算守卫 |
+| 应用内真登录 | `login_start(alias)` / `login_check(uuid)` / `login_cancel(uuid)`，每个账号独立 `data_store_identifier`（uuid 16 字节）+ 独立 `data_directory`（非 macOS） |
+| cookie 读取移植 | `muse/login.rs` 逐字移植上游 `platform.rs::read_macos_cookies_for_url`（`dataStoreForIdentifier` + `WKHTTPCookieStore::getAllCookies`，objc2 + block2），只搬「读」 |
+| 出口可空 | `account_add(proxy_url: Option<String>)`，空 = 直连 + UI 黄条「未配置出口，直连中」；配了代理但解析失败仍 fail-closed，绝不静默回退 |
 
 已验证的事实（不是估的）：
 
-- `cargo test` → **34 passed**（协议移植 10 + fixture 契约 7 + 存储/加密 6 + HTTP/出口 9 + 凭证缓存 2），连跑 5 次全绿（无环境变量竞态）
-- `cargo clippy --all-targets -- -D warnings` → 0 warning
-- `npm run build` → tsc 0 error，产物体积 `js 8.59 kB / css 4.46 kB`
-- 首次启动自动建库：`~/Library/Application Support/com.rickylau.musemanager/accounts.db`，
-  `PRAGMA user_version = 1`，三张表齐全；`secrets/field.key` 权限 `0600`
+- `cargo test` → **43 passed**（含 login 6 + db 新增 3 + egress 改 2）
+- `cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` → 0 warning
+- `npx tsc --noEmit` → 0 error；`npm run build` → `js 11.30 kB / css 4.97 kB`
+- debug 包：`src-tauri/target/debug/bundle/macos/MuseManager.app`（45.97 MiB）
+- dev 自检（`MUSE_LOGIN_SELFTEST=1`，仅 debug）两次 PASS：
+  - 两个 data store 的 cookie **互不覆盖**（A 只看到 `mm_probe=A`，B 只看到 `mm_probe=B`，
+    且各自读到不同的真实 `hatch_native_auth_*`，拼出的 header 互不相同）
+  - `login_cancel` 关窗 + 清理后，`login_check` 返回「登录窗口已关闭」，前端停止空转轮询
+- 联网冒烟（`cargo test --test live_smoke -- --ignored`）：假 cookie 打真实 muse.ai →
+  `auth_check` / `send_and_stream_reply` 都给出干净 `NeedsAuth("Muse 登录已过期")`，不挂死不 panic
 
-**还没验证的**（必须实测，见下文「未验证清单」）：真实账号收发、多账号同 IP 并发、
-真实协议帧、包体/内存/冷启动。
+**还没验证的**（见「未验证清单」）：用真实 muse.ai 账号走完登录 → 主窗口出现账号 →
+发消息收到流式回复；两账号各自的 `status_refresh`；真实协议帧；包体/内存/冷启动。
 
 ---
 
@@ -44,6 +47,33 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 ```
 
 要求：Node ≥ 22、Rust ≥ 1.85、macOS ≥ 13。
+
+---
+
+## 登录流程（唯一进账号的方式）
+
+```
+点「登录新账号」→ login_start(alias) → uuid
+   └ WebviewWindow(label=login-<uuid8>, data_store_identifier=uuid 的 16 字节)
+       └ 你在窗口里登录 https://muse.ai/
+           └ 前端每 2s 调 login_check(uuid)
+               ├ 读该 store 的全部 cookie → 域白名单(muse.ai/meta.ai/hatch.ai/metaaivm.com)
+               │  → 去过期/去噪声 → 按 path 长度倒序拼成 "k=v; k=v"
+               └ 再探测 /api/auth/check（4s 节流）——**两个条件都满足才算登录成功**
+                   └ 拿到 cookie → account_add(alias, cookie, null) 落库（AES-256-GCM）
+                       → login_cancel(uuid) 关窗 + removeDataOfTypes 清 profile → 刷新列表
+```
+
+为什么必须探 `/api/auth/check`：muse.ai 匿名访问也会下发 `hatch_native_auth_csrf/temp/
+device/state`，只看「有没有 cookie」会误建一个必然 401 的账号。也因此
+`is_noise_cookie_name` 移植时对 `hatch_` / `muse_` 前缀做了唯一豁免——上游的 "csrf"
+子串规则会把 POST 必带的 CSRF cookie 误杀。
+
+用户手动关掉登录窗时，`login_check` 返回「登录窗口已关闭，请重新点「开始登录」」，
+前端停止轮询并点亮按钮，不会空转。
+
+`muse.ai` 根路径对匿名访客会跳到 Stripe 的「请验证你是真人 / 支付方式」页；`/login`、
+`/signin`、`/app` 等都是 401。所以登录窗落 `https://muse.ai/`，站内的登录/订阅入口自己点。
 
 ---
 
@@ -66,7 +96,7 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 ┌──────────── 单窗口 WebView（TS ≈ 930 行）────────────┐
 │ 左：账号列表（状态灯/额度）   右：聊天（流式追加）      │
 └──────────────────────┬───────────────────────────────┘
-                       │ 12 个 IPC 命令 + 3 个事件
+                       │ 15 个 IPC 命令 + 3 个事件
 ┌──────────────────────▼───────────────────────────────┐
 │ core                                                  │
 │  Registry   账号 CRUD + 状态刷新（出口解析在这里把关）  │
@@ -74,7 +104,8 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 │  ChatService 一条消息 = 一个可 cancel 的 turn          │
 │  Store      SQLite WAL，cookie AES-256-GCM 字段级加密  │
 ├───────────────────────────────────────────────────────┤
-│ net::egress   1 账号 1 出口，fail-closed，禁直连回退    │
+│ net::egress   1 账号 1 出口；出口可为空=直连（显式警告） │
+│ muse::login   独立 data store 登录窗 + cookie 读取移植   │
 │ muse::legacy  从「叠号」移植的 Noise / 上传 / 事件流    │
 │ muse::http    出口必填的 HTTP 客户端（不读系统代理）    │
 └───────────────────────────────────────────────────────┘
@@ -88,6 +119,7 @@ src/                     前端（vanilla TS + 单文件 CSS，零框架）
   state.ts main.ts       列表/聊天渲染、流式增量追加
 src-tauri/src/
   muse/endpoints.rs      上游常量唯一真相（改版只改这里）
+  muse/login.rs          登录窗（独立 data store）+ objc2 cookie 读取
   muse/legacy.rs         移植资产（Noise、分片上传、事件流）
   muse/http.rs           协议 HTTP 客户端（fail-closed）
   muse/creds.rs          账号级网关凭证缓存
@@ -95,7 +127,7 @@ src-tauri/src/
   net/egress.rs          EgressAdapter 接口 + 占位实现 + SOCKS5h/CONNECT
   store/{db,crypto}.rs   3 张表、迁移、字段级加密
   core/{registry,scheduler,chat}.rs
-  commands.rs lib.rs     12 个命令、事件、窗口
+  commands.rs lib.rs     15 个命令、事件、窗口
 src-tauri/tests/fixtures/ 5 条线格式帧
 ```
 
@@ -103,16 +135,21 @@ src-tauri/tests/fixtures/ 5 条线格式帧
 
 ## 关键设计决策
 
-1. **无 WebView 常驻**：账号 = 一行 SQLite + 一个加密 cookie + 按需建立的 WS。
-   登录窗口是一次性的（Task 4），读完 cookie 立即销毁。
+1. **登录窗一次性、按账号隔离**：点「登录新账号」开一个 520×800 的 WebviewWindow，
+   `data_store_identifier = uuid 的 16 字节`，所以两个账号的 cookie 物理隔离、互不覆盖；
+   登录成功后把 cookie 读出来落库（加密）、关窗、清理 profile。
 2. **不做连接池**：按轮建连 + 同账号串行锁。握手占一轮对话 1~5%，池会引入
    状态机、空闲回收、代理切换失效三类 bug。只有实测建连 > 600ms 才引入。
 3. **单定时器**：一个 1s tick 驱动额度刷新/重连/超时，不是「每账号一个 timer」。
-4. **命令面 12 个**：`account_list / add / remove / update / import_cookies /
+4. **命令面 15 个**：`account_list / add / remove / update / import_cookies /
    status_refresh / chat_send / chat_history / chat_cancel / settings_get /
-   settings_set / export`；事件 3 个：`chat_delta / chat_done / account_status`。
-5. **出口必填、fail-closed**：`Account.proxy` 是必填项。代理解析不出来 → 账号不可发送，
-   且**不降级直连**。唯一例外是 `MUSE_ALLOW_DIRECT=1`（开发自测，启动时打警告）。
+   settings_set / export` + `login_start / login_check / login_cancel`；
+   事件 3 个：`chat_delta / chat_done / account_status`。
+5. **出口可空但显式**：`Account.proxy` 可以是 NULL = 直连，UI 上打黄条
+   「未配置出口，直连中」，日志每次发送都标注「（直连，出口未配置）」。**配了代理但解析
+   失败时仍 fail-closed，绝不静默回退直连**。是否允许直连的顺序：`MUSE_ALLOW_DIRECT`
+   环境变量（1/true、0/false）优先 → 设置项 `allow_direct`，默认值 `cfg!(debug_assertions)`
+   （debug 开、release 关，即生产默认 fail-closed）。
 6. **凭证缓存按 `account_id` 分片**：旧的 `sha256(cookie+proxy)` + 整表 `clear()`
    已修（`muse/creds.rs` + `legacy.rs::invalidate_account_caches`）。
 7. **上游常量单一真相**：`MUSE_ORIGIN`、`DEFAULT_MUSE_NOISE_WS`、
@@ -177,6 +214,8 @@ Task 1 必须用真实账号重录、把 `captured` 改成 `true`：只有真实
 | A4：同一 cookie 建两个条目是否串话 | 验证缓存按 `account_id` 分片是否必要 | Task 2 |
 | 服务端是否允许同 IP 多账号 | 账号风险，客户端无法证明 | 上线前自行评估 |
 | 冷启动 / 内存 / 包体 | 方案第六节八项指标 | Task 5（Instruments 实测，不许估算） |
+| A5：真实账号登录 → 建号 → 发消息 → 流式回复 | 登录链路的最终验收 | 有账号时立刻（本仓库尚未跑过） |
+| A6：两账号 cookie 不互相覆盖（真实登录态） | 多账号的核心保证 | 同上；`MUSE_LOGIN_SELFTEST=1` 已用探针 cookie 证明隔离成立 |
 
 在 A1~A4 出结果前，默认值按保守取：`max_concurrent_sends = 1`、全局并发 1、
 状态轮询 15 min ±20%。
@@ -192,10 +231,13 @@ Task 1 必须用真实账号重录、把 `captured` 改成 `true`：只有真实
 
 ---
 
-## 下一步（Task 1）
+## 下一步
 
-1. 用真实账号跑 A1~A4，把结论和取值写回本 README。
-2. 录 5 条真实帧替换 fixture，`captured: true`。
+1. **用真实账号走一遍完整链路**（唯一没验的验收点）：登录 → 主窗口出现账号 →
+   发一条消息收到流式回复；再登第二个账号，确认两者 cookie 指纹不同、`status_refresh`
+   都正常。手上没有可用 muse.ai 凭据时无法代跑。
+2. 录 5 条真实协议帧替换 `tests/fixtures/`，`captured: true`。
 3. 裁剪 `legacy.rs`：删审批 / side_chat / group / 媒体重编码等不用的编排，
    目标 6,901 → ≈2,900 行，同时消掉 6 条被 allow 的 clippy lint。
-4. 加 CLI 子命令 `muse send --account A --prompt ...`，验证「关掉代理 → 报错退出且 0 次直连」。
+4. release 构建 + 签名/公证；届时 `allow_direct` 默认 false，应用内登录会因无法探测
+   `/api/auth/check` 停在「等待登录」——要么给账号配出口，要么显式开 `MUSE_ALLOW_DIRECT`。

@@ -31,6 +31,35 @@ url = "2"
 futures-util = "0.3"
 aes-gcm = "0.10"
 
+# 桌面端需要 `unstable`：WebviewWindowBuilder 的自定义 data store 相关能力在这个特性后面
+# （对照上游 Agents/src-tauri/Cargo.toml 的 desktop 段）。
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "=2.12.6", features = ["unstable"] }
+
+# macOS 专用：读 WKWebsiteDataStore 里的 cookie。版本照抄上游 platform.rs 所用组合，
+# 只做「读」这一个方向（写 cookie 走 account_update 明文导入，不需要 objc）。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSDate",
+  "NSHTTPCookie",
+  "NSSet",
+  "NSString",
+  "NSUUID",
+  "block2",
+] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "objc2-app-kit",
+  "WKHTTPCookieStore",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebsiteDataStore",
+  "block2",
+] }
+
 [profile.release]
 codegen-units = 1
 lto = true

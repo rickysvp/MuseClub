@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::core::registry::StatusSnapshot;
+use crate::muse::login::LoginManager;
 use crate::store::{Account, Message, Settings, SettingsPatch};
 use crate::AppState;
 
@@ -17,14 +18,51 @@ pub fn account_list(state: State<'_, AppState>) -> Result<Vec<Account>, String> 
   state.registry.list()
 }
 
+/// `proxy_url` 可以为空（空 = 直连，需要「直连放行」，否则拒绝落库）。
 #[tauri::command]
 pub fn account_add(
   state: State<'_, AppState>,
   alias: String,
   cookie: String,
-  proxy_url: String,
+  proxy_url: Option<String>,
 ) -> Result<Account, String> {
-  state.registry.add(&alias, &cookie, &proxy_url)
+  state
+    .registry
+    .add(&alias, &cookie, &proxy_url.unwrap_or_default())
+}
+
+/// 开一个独立 profile 的登录窗口，返回该账号的 uuid（= data store 标识）。
+#[tauri::command]
+pub fn login_start(
+  app: AppHandle,
+  login: State<'_, LoginManager>,
+  alias: String,
+) -> Result<String, String> {
+  let alias = alias.trim();
+  if alias.is_empty() {
+    return Err("别名不能为空".to_string());
+  }
+  login.start(&app, alias)
+}
+
+/// 读该 profile 的 cookie：登录成功返回 Cookie 头，没登录返回 null。
+#[tauri::command]
+pub async fn login_check(
+  app: AppHandle,
+  login: State<'_, LoginManager>,
+  uuid: String,
+) -> Result<Option<String>, String> {
+  login.check(&app, &uuid).await
+}
+
+/// 关掉登录窗口并清理这个 profile。
+#[tauri::command]
+pub async fn login_cancel(
+  app: AppHandle,
+  login: State<'_, LoginManager>,
+  uuid: String,
+) -> Result<(), String> {
+  login.cancel(&app, &uuid).await
 }
 
 #[tauri::command]
@@ -127,7 +165,10 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub fn settings_set(state: State<'_, AppState>, patch: SettingsPatch) -> Result<Settings, String> {
-  state.store.set_settings(&patch)
+  let next = state.store.set_settings(&patch)?;
+  // 直连放行是进程级策略，改完立刻生效（下一次 resolve 就按新值走）。
+  crate::net::egress::set_allow_direct(next.allow_direct);
+  Ok(next)
 }
 
 #[derive(Debug, Serialize)]

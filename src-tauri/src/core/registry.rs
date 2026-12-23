@@ -41,7 +41,10 @@ impl Registry {
       .ok_or_else(|| format!("账号 {id} 不存在"))
   }
 
-  /// 新增账号：先把出口解析一遍，解析不出来就不让落库。
+  /// 新增账号。
+  ///
+  /// 出口可以为空：空 = 直连，但必须「直连已放行」（debug 默认、或设置页打开、
+  /// 或 `MUSE_ALLOW_DIRECT=1`）。不放行就拒绝落库，避免建出一个必然发不出去的账号。
   pub fn add(&self, alias: &str, cookie: &str, proxy_url: &str) -> Result<Account, String> {
     let alias = alias.trim();
     if alias.is_empty() {
@@ -49,6 +52,12 @@ impl Registry {
     }
     if cookie.trim().is_empty() {
       return Err("Cookie 不能为空".to_string());
+    }
+    if proxy_url.trim().is_empty() && !direct_allowed() {
+      return Err(
+        "未配置出口代理，且直连未放行：请填代理 URL，或在设置里打开「允许直连（不推荐）」"
+          .to_string(),
+      );
     }
     self.ensure_egress(proxy_url)?;
     self
@@ -80,16 +89,22 @@ impl Registry {
   }
 
   fn ensure_egress(&self, proxy_url: &str) -> Result<(), String> {
+    let proxy = proxy_url.trim();
     let spec = self.adapter.resolve(&EgressAccount {
       account_id: "probe".to_string(),
-      proxy_url: Some(proxy_url.to_string()),
+      proxy_url: if proxy.is_empty() {
+        None
+      } else {
+        Some(proxy.to_string())
+      },
       session_tag: None,
     });
-    match spec {
-      Ok(_) => Ok(()),
-      Err(EgressError::NotConfigured) if direct_allowed() => Ok(()),
-      Err(err) => Err(err.to_string()),
-    }
+    spec.map(|_| ()).map_err(|err| match err {
+      EgressError::NotConfigured => {
+        "未配置出口代理，且直连未放行（fail-closed）：请填代理 URL，或打开「允许直连」".to_string()
+      }
+      other => other.to_string(),
+    })
   }
 
   /// 构造一个可发送的会话。出口解析失败 = 该账号不可用（fail-closed）。
@@ -170,7 +185,6 @@ impl Registry {
       self
         .list()?
         .into_iter()
-        .filter(|a| a.proxy_url.is_some())
         .filter(|a| a.last_checked_at.is_none_or(|ts| ts < deadline))
         .map(|a| a.id)
         .collect(),

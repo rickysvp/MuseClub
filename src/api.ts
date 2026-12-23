@@ -7,6 +7,8 @@ export interface Account {
   id: string;
   alias: string;
   proxyUrl: string | null;
+  /** cookie 头的前 8 位 sha256（只用来区分账号，不可逆）。 */
+  cookieFingerprint: string | null;
   authState: AuthState;
   quotaUsed: number | null;
   quotaTotal: number | null;
@@ -27,6 +29,8 @@ export interface Message {
 export interface Settings {
   pollIntervalMinutes: number;
   globalConcurrency: number;
+  /** 未配置出口的账号是否允许直连（debug 构建默认 true）。 */
+  allowDirect: boolean;
 }
 
 export interface ChatDelta {
@@ -52,8 +56,11 @@ export interface AccountStatusEvent {
 
 export const api = {
   accountList: () => invoke<Account[]>("account_list"),
-  accountAdd: (alias: string, cookie: string, proxyUrl: string) =>
+  accountAdd: (alias: string, cookie: string, proxyUrl: string | null) =>
     invoke<Account>("account_add", { alias, cookie, proxyUrl }),
+  loginStart: (alias: string) => invoke<string>("login_start", { alias }),
+  loginCheck: (uuid: string) => invoke<string | null>("login_check", { uuid }),
+  loginCancel: (uuid: string) => invoke<void>("login_cancel", { uuid }),
   accountRemove: (id: string) => invoke<void>("account_remove", { id }),
   accountUpdate: (id: string, alias?: string, cookie?: string, proxyUrl?: string) =>
     invoke<Account>("account_update", { id, alias, cookie, proxyUrl }),

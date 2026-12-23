@@ -16,7 +16,8 @@ use tauri::Manager;
 
 use crate::core::registry::Registry;
 use crate::core::{scheduler, ChatService};
-use crate::net::egress::DirectUrlAdapter;
+use crate::muse::login::LoginManager;
+use crate::net::egress::{self, DirectUrlAdapter};
 use crate::store::Store;
 
 pub struct AppState {
@@ -39,6 +40,19 @@ pub fn run() {
       let db_path = data_dir.join("accounts.db");
       let key_path = store::crypto::default_key_path(&data_dir);
       let store = Arc::new(Store::open(&db_path, &key_path)?);
+      // 直连放行：debug 构建默认开（本地要能跑），release 默认关；
+      // 持久化设置 / MUSE_ALLOW_DIRECT 都能覆盖。
+      let settings = store.settings();
+      egress::set_allow_direct(settings.allow_direct);
+      eprintln!(
+        "[boot] allow_direct={} egress={}",
+        settings.allow_direct,
+        if egress::direct_allowed() {
+          "直连可用（未配置出口的账号会直连上游）"
+        } else {
+          "严格 fail-closed"
+        }
+      );
       let adapter = Arc::new(DirectUrlAdapter);
       let registry = Arc::new(Registry::new(Arc::clone(&store), adapter));
       let chat = Arc::new(ChatService::new(Arc::clone(&store), Arc::clone(&registry)));
@@ -49,8 +63,14 @@ pub fn run() {
         chat,
         data_dir: data_dir.clone(),
       });
+      app.manage(LoginManager::new());
 
       scheduler::spawn(app.handle().clone(), registry, store);
+
+      #[cfg(all(debug_assertions, target_os = "macos"))]
+      if std::env::var("MUSE_LOGIN_SELFTEST").is_ok() {
+        crate::muse::login_selftest::spawn(app.handle().clone());
+      }
       eprintln!("[boot] data_dir={}", data_dir.display());
       Ok(())
     })
@@ -60,6 +80,9 @@ pub fn run() {
       commands::account_remove,
       commands::account_update,
       commands::import_cookies,
+      commands::login_start,
+      commands::login_check,
+      commands::login_cancel,
       commands::status_refresh,
       commands::chat_send,
       commands::chat_history,

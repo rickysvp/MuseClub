@@ -2288,7 +2288,11 @@ version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "block2",
  "futures-util",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
  "reqwest",
  "rusqlite",
  "serde",

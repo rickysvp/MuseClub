@@ -44,7 +44,7 @@ pub fn redact_secret(raw: &str) -> String {
 pub struct AccountSession {
   account_id: String,
   cookie: String,
-  proxy: Url,
+  proxy: Option<Url>,
   egress_label: &'static str,
 }
 
@@ -66,8 +66,13 @@ impl AccountSession {
     self.egress_label
   }
 
+  /// 这条会话是否在直连（没有出口）。
+  pub fn is_direct(&self) -> bool {
+    self.proxy.is_none()
+  }
+
   fn proxy_ref(&self) -> Option<&Url> {
-    Some(&self.proxy)
+    self.proxy.as_ref()
   }
 
   /// 登录态检查（不建 WS，只打一个 HTTP）。
@@ -89,10 +94,15 @@ impl AccountSession {
     let lock = account_turn_lock(&self.account_id);
     let _guard = lock.lock_owned().await;
     eprintln!(
-      "[muse] send account={} cookie={} egress={}",
+      "[muse] send account={} cookie={} egress={}{}",
       self.account_id,
       redact_secret(&self.cookie),
-      self.egress_label
+      self.egress_label,
+      if self.is_direct() {
+        "（直连，出口未配置）"
+      } else {
+        ""
+      }
     );
     legacy::send_and_stream_reply(
       &self.account_id,

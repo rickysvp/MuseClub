@@ -1,16 +1,18 @@
-//! 出口层：1 账号 1 出口，且**不允许直连回退**。
+//! 出口层：1 账号 1 出口；直连只在显式放行时可用。
 //!
 //! 这一层是风控里的第一条（强信号：出口 IP 是否稳定、是否与登录时一致），
 //! 所以策略写在代码里，而不是散落在各处的 `if let Some(proxy)`：
 //!
-//! 1. `resolve` 拿不到出口 → 直接报错，调用方把账号置 `paused`。
-//! 2. 隧道建不起来 → 直接报错，**不降级直连**。
-//! 3. 只有 `MUSE_ALLOW_DIRECT=1`（开发自测）才允许无代理，且每次都会打日志。
+//! 1. 账号没填代理 → 看「直连放行」开关：放行则走直连（`adapter = "direct"`，
+//!    UI 会持续显示红色警告），不放行则 `Policy` 错误，调用方把账号置 `paused`。
+//! 2. 配了代理但隧道建不起来 → 直接报错，**不降级直连**（这条没有开关）。
+//! 3. 直连放行的两个来源：`MUSE_ALLOW_DIRECT=1`（临时、最高优先级）与
+//!    持久化设置 `allow_direct`（debug 构建默认开、release 构建默认关）。
 //!
 //! 代理服务商尚未确定：这里只定义可替换的 `EgressAdapter` 接口 + 一个
 //! 「直接使用账号里填的代理 URL」的占位实现，不写死任何一家的 API / 参数名。
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -34,7 +36,7 @@ pub enum EgressError {
 impl std::fmt::Display for EgressError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
-      Self::NotConfigured => write!(f, "账号未配置出口代理，已按策略拒绝发送"),
+      Self::NotConfigured => write!(f, "账号未配置出口代理（且直连未放行），已按策略拒绝发送"),
       Self::Invalid(m) => write!(f, "出口配置无效: {m}"),
       Self::Unreachable(m) => write!(f, "出口不可用: {m}"),
       Self::Policy(m) => write!(f, "出口策略拒绝: {m}"),
@@ -53,11 +55,28 @@ pub struct EgressAccount {
 }
 
 /// 解析结果：一条可用的、长期固定的出口。
+///
+/// `proxy == None` 表示直连（只可能来自「直连放行」路径，`adapter == "direct"`）。
 #[derive(Debug, Clone)]
 pub struct EgressSpec {
-  pub proxy: Url,
+  pub proxy: Option<Url>,
   pub sticky: bool,
   pub adapter: &'static str,
+}
+
+impl EgressSpec {
+  /// 直连：不做任何隧道，调用方要自己保证这是被显式放行的。
+  pub fn direct() -> Self {
+    Self {
+      proxy: None,
+      sticky: false,
+      adapter: "direct",
+    }
+  }
+
+  pub fn is_direct(&self) -> bool {
+    self.proxy.is_none()
+  }
 }
 
 /// 可替换的出口适配器。换供应商 = 实现一个新 adapter，其余代码不动。
@@ -85,11 +104,13 @@ impl EgressAdapter for DirectUrlAdapter {
       .proxy_url
       .as_deref()
       .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .ok_or(EgressError::NotConfigured)?;
+      .filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
+      return direct_spec_if_allowed(direct_allowed());
+    };
     let proxy = normalize_proxy_url(raw)?;
     Ok(EgressSpec {
-      proxy,
+      proxy: Some(proxy),
       sticky: true,
       adapter: self.id(),
     })
@@ -107,13 +128,47 @@ pub(crate) fn direct_denied_reason(allow_direct: bool) -> Option<String> {
   }
 }
 
-/// 允许直连的唯一开关（开发自测用，默认关闭）。
+/// 无出口时是否允许直连的纯判定（`Err` = 按 fail-closed 拒绝）。
+pub(crate) fn direct_spec_if_allowed(allow_direct: bool) -> Result<EgressSpec, EgressError> {
+  match direct_denied_reason(allow_direct) {
+    None => Ok(EgressSpec::direct()),
+    Some(_) => Err(EgressError::NotConfigured),
+  }
+}
+
+static ALLOW_DIRECT: AtomicBool = AtomicBool::new(false);
+
+/// 由启动流程 / 设置页写入的「直连放行」。环境变量优先级高于它。
+pub fn set_allow_direct(allow: bool) {
+  ALLOW_DIRECT.store(allow, Ordering::Relaxed);
+}
+
+pub fn allow_direct_setting() -> bool {
+  ALLOW_DIRECT.load(Ordering::Relaxed)
+}
+
+enum DirectSource {
+  Env(bool),
+  Setting,
+}
+
+fn direct_source() -> DirectSource {
+  match std::env::var("MUSE_ALLOW_DIRECT") {
+    Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => DirectSource::Env(true),
+    Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") => DirectSource::Env(false),
+    _ => DirectSource::Setting,
+  }
+}
+
+/// 是否允许直连。`MUSE_ALLOW_DIRECT` 一旦设置就压过设置项（方便临时开关）。
 pub fn direct_allowed() -> bool {
   static WARNED: AtomicU8 = AtomicU8::new(0);
-  let on =
-    std::env::var("MUSE_ALLOW_DIRECT").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+  let on = match direct_source() {
+    DirectSource::Env(v) => v,
+    DirectSource::Setting => ALLOW_DIRECT.load(Ordering::Relaxed),
+  };
   if on && WARNED.swap(1, Ordering::Relaxed) == 0 {
-    eprintln!("[egress] 警告：MUSE_ALLOW_DIRECT 已开启，直连不受 fail-closed 保护（仅限开发自测）");
+    eprintln!("[egress] 警告：直连已放行（未配置出口的账号会直接打上游），仅适用于本地自测");
   }
   on
 }
@@ -366,16 +421,30 @@ mod tests {
   use super::*;
 
   #[test]
-  fn resolve_requires_proxy() {
+  fn empty_proxy_resolves_to_direct_only_when_allowed() {
+    // 纯判定：不放行 = NotConfigured（fail-closed），放行 = 直连 spec。
+    assert_eq!(
+      direct_spec_if_allowed(false).unwrap_err(),
+      EgressError::NotConfigured
+    );
+    let direct = direct_spec_if_allowed(true).unwrap();
+    assert!(direct.is_direct());
+    assert_eq!(direct.adapter, "direct");
+    assert!(!direct.sticky);
+  }
+
+  #[test]
+  fn adapter_never_falls_back_to_direct_when_a_proxy_is_configured() {
+    // 配了代理但代理 URL 非法 → 报错，不会「悄悄改成直连」。
     let adapter = DirectUrlAdapter;
     let err = adapter
       .resolve(&EgressAccount {
         account_id: "a".into(),
-        proxy_url: None,
+        proxy_url: Some("socks5://".into()),
         session_tag: None,
       })
       .unwrap_err();
-    assert_eq!(err, EgressError::NotConfigured);
+    assert!(matches!(err, EgressError::Invalid(_)), "got {err:?}");
   }
 
   #[test]
@@ -396,6 +465,7 @@ mod tests {
         .unwrap();
       assert!(spec.sticky);
       assert_eq!(spec.adapter, "direct-url");
+      assert!(spec.proxy.is_some());
     }
   }
 
