@@ -1,0 +1,15 @@
+{
+  "captured": false,
+  "source": "synthetic-from-code",
+  "note": "auth/check 401。",
+  "wire": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/auth/check",
+    "status": 401,
+    "responseBody": "{\"error\":\"unauthorized\"}"
+  },
+  "expect": {
+    "outcome": "needs_auth"
+  }
+}

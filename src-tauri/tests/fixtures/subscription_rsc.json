@@ -1,0 +1,20 @@
+{
+  "captured": false,
+  "source": "synthetic-from-code",
+  "note": "订阅额度接口返回的 RSC 多行文本，取其中的 subscription 节点。",
+  "wire": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/action",
+    "status": 200,
+    "responseBody": "0:[\"$\",\"$L1\",null,{}]\n1:{\"subscription\":{\"subscriptionType\":\"PAID\",\"tier\":{\"name\":\"Plus\"},\"usage\":{\"state\":\"ACTIVE\",\"percentUsed\":42.4,\"quotaStatus\":\"NORMAL\"},\"topupBalance\":30,\"topupTotal\":100}}\n"
+  },
+  "expect": {
+    "quotaText": "已使用 42%",
+    "remainingPercent": 58,
+    "planLabel": "Plus",
+    "planUsedPercent": 42,
+    "extraLabel": "额外的使用额度",
+    "extraUsedPercent": 70
+  }
+}

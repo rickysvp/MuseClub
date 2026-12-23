@@ -1,0 +1,79 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type AuthState = "ok" | "expired" | "banned" | "unknown";
+
+export interface Account {
+  id: string;
+  alias: string;
+  proxyUrl: string | null;
+  authState: AuthState;
+  quotaUsed: number | null;
+  quotaTotal: number | null;
+  quotaResetAt: number | null;
+  lastCheckedAt: number | null;
+  createdAt: number;
+}
+
+export interface Message {
+  id: string;
+  accountId: string;
+  threadId: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: number;
+}
+
+export interface Settings {
+  pollIntervalMinutes: number;
+  globalConcurrency: number;
+}
+
+export interface ChatDelta {
+  turnId: string;
+  accountId: string;
+  delta: string;
+}
+
+export interface ChatDone {
+  turnId: string;
+  accountId: string;
+  text: string;
+  error: string | null;
+}
+
+export interface AccountStatusEvent {
+  accountId: string;
+  authState: AuthState;
+  quotaUsed: number | null;
+  quotaTotal: number | null;
+  detail: string | null;
+}
+
+export const api = {
+  accountList: () => invoke<Account[]>("account_list"),
+  accountAdd: (alias: string, cookie: string, proxyUrl: string) =>
+    invoke<Account>("account_add", { alias, cookie, proxyUrl }),
+  accountRemove: (id: string) => invoke<void>("account_remove", { id }),
+  accountUpdate: (id: string, alias?: string, cookie?: string, proxyUrl?: string) =>
+    invoke<Account>("account_update", { id, alias, cookie, proxyUrl }),
+  importCookies: (csv: string) => invoke<{ imported: number; skipped: number }>("import_cookies", { csv }),
+  statusRefresh: (id: string) => invoke<AccountStatusEvent>("status_refresh", { id }),
+  chatSend: (accountId: string, prompt: string, threadId: string | null) =>
+    invoke<{ turnId: string }>("chat_send", { accountId, prompt, threadId }),
+  chatHistory: (accountId: string, threadId: string | null) =>
+    invoke<Message[]>("chat_history", { accountId, threadId }),
+  chatCancel: (turnId: string) => invoke<void>("chat_cancel", { turnId }),
+  settingsGet: () => invoke<Settings>("settings_get"),
+  settingsSet: (patch: Partial<Settings>) => invoke<Settings>("settings_set", { patch }),
+  exportBackup: () => invoke<{ path: string }>("export"),
+};
+
+export const events = {
+  onChatDelta: (cb: (p: ChatDelta) => void): Promise<UnlistenFn> =>
+    listen<ChatDelta>("chat_delta", (e) => cb(e.payload)),
+  onChatDone: (cb: (p: ChatDone) => void): Promise<UnlistenFn> =>
+    listen<ChatDone>("chat_done", (e) => cb(e.payload)),
+  onAccountStatus: (cb: (p: AccountStatusEvent) => void): Promise<UnlistenFn> =>
+    listen<AccountStatusEvent>("account_status", (e) => cb(e.payload)),
+};

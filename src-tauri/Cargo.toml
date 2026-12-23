@@ -1,0 +1,39 @@
+[package]
+name = "muse-manager"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+description = "Muse 多账号桌面管理器"
+publish = false
+
+[lib]
+name = "muse_manager_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.5", features = [] }
+
+# 依赖预算：13 个运行时依赖（方案写 12 个，另加 futures-util —— 协议层的
+# SinkExt/StreamExt 直接依赖它，省掉它就得改写移植代码，不划算）+ aes-gcm（见 README 偏差说明）。
+[dependencies]
+tauri = { version = "=2.12.6", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "json", "socks", "gzip"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+snow = "0.9"
+sha2 = "0.10"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+url = "2"
+futures-util = "0.3"
+aes-gcm = "0.10"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

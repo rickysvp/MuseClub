@@ -1,0 +1,559 @@
+//! SQLite 存储：3 张表 + 迁移骨架。
+//!
+//! 设计要点（对照方案第四节）：
+//! - 高频字段直接建列，不做「整行 JSON blob」，迁移用 `user_version`。
+//! - cookie 只以密文 BLOB 落库，`strings accounts.db` 搜不到明文。
+//! - 连接只有一条，用 `Mutex<Connection>` 守住；WAL + synchronous=NORMAL。
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use super::crypto::FieldCipher;
+
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+  pub id: String,
+  pub alias: String,
+  pub proxy_url: Option<String>,
+  pub auth_state: String,
+  pub quota_used: Option<i64>,
+  pub quota_total: Option<i64>,
+  pub quota_reset_at: Option<i64>,
+  pub last_checked_at: Option<i64>,
+  pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+  pub id: String,
+  pub account_id: String,
+  pub thread_id: String,
+  pub role: String,
+  pub content: String,
+  pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+  pub poll_interval_minutes: u32,
+  pub global_concurrency: u32,
+}
+
+impl Default for Settings {
+  fn default() -> Self {
+    Self {
+      poll_interval_minutes: 15,
+      global_concurrency: 1,
+    }
+  }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
+  pub poll_interval_minutes: Option<u32>,
+  pub global_concurrency: Option<u32>,
+}
+
+pub struct Store {
+  conn: Mutex<Connection>,
+  cipher: FieldCipher,
+}
+
+fn map_err<E: std::fmt::Display>(err: E) -> String {
+  err.to_string()
+}
+
+impl Store {
+  pub fn open(db_path: &Path, key_path: &Path) -> Result<Self, String> {
+    if let Some(parent) = db_path.parent() {
+      std::fs::create_dir_all(parent).map_err(map_err)?;
+    }
+    let conn = Connection::open(db_path).map_err(map_err)?;
+    conn
+      .pragma_update(None, "journal_mode", "WAL")
+      .map_err(map_err)?;
+    conn
+      .pragma_update(None, "synchronous", "NORMAL")
+      .map_err(map_err)?;
+    conn
+      .pragma_update(None, "foreign_keys", "ON")
+      .map_err(map_err)?;
+    migrate(&conn)?;
+    let cipher = FieldCipher::load_or_create(key_path).map_err(|e| e.to_string())?;
+    Ok(Self {
+      conn: Mutex::new(conn),
+      cipher,
+    })
+  }
+
+  #[cfg(test)]
+  pub fn open_in_memory() -> Result<Self, String> {
+    let conn = Connection::open_in_memory().map_err(map_err)?;
+    migrate(&conn)?;
+    let dir = std::env::temp_dir().join(format!("mm-key-{}", uuid::Uuid::new_v4()));
+    let cipher = FieldCipher::load_or_create(&super::crypto::default_key_path(&dir))
+      .map_err(|e| e.to_string())?;
+    Ok(Self {
+      conn: Mutex::new(conn),
+      cipher,
+    })
+  }
+
+  fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+    match self.conn.lock() {
+      Ok(guard) => guard,
+      Err(poisoned) => poisoned.into_inner(),
+    }
+  }
+
+  pub fn list_accounts(&self) -> Result<Vec<Account>, String> {
+    let conn = self.lock();
+    let mut stmt = conn
+      .prepare(
+        "SELECT id, alias, proxy_url, auth_state, quota_used, quota_total, quota_reset_at, \
+         last_checked_at, created_at FROM accounts ORDER BY created_at ASC",
+      )
+      .map_err(map_err)?;
+    let rows = stmt
+      .query_map([], |row| {
+        Ok(Account {
+          id: row.get(0)?,
+          alias: row.get(1)?,
+          proxy_url: row.get(2)?,
+          auth_state: row.get(3)?,
+          quota_used: row.get(4)?,
+          quota_total: row.get(5)?,
+          quota_reset_at: row.get(6)?,
+          last_checked_at: row.get(7)?,
+          created_at: row.get(8)?,
+        })
+      })
+      .map_err(map_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+  }
+
+  pub fn get_account(&self, id: &str) -> Result<Option<Account>, String> {
+    Ok(self.list_accounts()?.into_iter().find(|a| a.id == id))
+  }
+
+  /// 只在「要用」的时候解密 cookie（不参与列表序列化）。
+  pub fn cookie(&self, id: &str) -> Result<Option<String>, String> {
+    let conn = self.lock();
+    let blob: Option<Vec<u8>> = conn
+      .query_row(
+        "SELECT cookie_enc FROM accounts WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+      )
+      .optional()
+      .map_err(map_err)?;
+    match blob {
+      None => Ok(None),
+      Some(raw) => self
+        .cipher
+        .open(&raw)
+        .map(Some)
+        .map_err(|e| format!("读取账号 cookie 失败: {e}")),
+    }
+  }
+
+  pub fn insert_account(
+    &self,
+    alias: &str,
+    cookie: &str,
+    proxy_url: &str,
+  ) -> Result<Account, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let sealed = self
+      .cipher
+      .seal(cookie)
+      .map_err(|e| format!("加密 cookie 失败: {e}"))?;
+    {
+      let conn = self.lock();
+      conn
+        .execute(
+          "INSERT INTO accounts (id, alias, cookie_enc, proxy_url, auth_state, created_at) \
+           VALUES (?1, ?2, ?3, ?4, 'unknown', ?5)",
+          params![id, alias, sealed, proxy_url, now],
+        )
+        .map_err(map_err)?;
+    }
+    self
+      .get_account(&id)?
+      .ok_or_else(|| "账号写入后读不到".to_string())
+  }
+
+  pub fn update_account(
+    &self,
+    id: &str,
+    alias: Option<&str>,
+    cookie: Option<&str>,
+    proxy_url: Option<&str>,
+  ) -> Result<Account, String> {
+    let sealed = match cookie {
+      Some(raw) => Some(
+        self
+          .cipher
+          .seal(raw)
+          .map_err(|e| format!("加密 cookie 失败: {e}"))?,
+      ),
+      None => None,
+    };
+    {
+      let conn = self.lock();
+      if let Some(alias) = alias {
+        conn
+          .execute(
+            "UPDATE accounts SET alias = ?2 WHERE id = ?1",
+            params![id, alias],
+          )
+          .map_err(map_err)?;
+      }
+      if let Some(raw) = sealed {
+        conn
+          .execute(
+            "UPDATE accounts SET cookie_enc = ?2 WHERE id = ?1",
+            params![id, raw],
+          )
+          .map_err(map_err)?;
+      }
+      if let Some(proxy) = proxy_url {
+        conn
+          .execute(
+            "UPDATE accounts SET proxy_url = ?2 WHERE id = ?1",
+            params![id, proxy],
+          )
+          .map_err(map_err)?;
+      }
+    }
+    self
+      .get_account(id)?
+      .ok_or_else(|| format!("账号 {id} 不存在"))
+  }
+
+  pub fn delete_account(&self, id: &str) -> Result<(), String> {
+    let mut conn = self.lock();
+    let tx = conn.transaction().map_err(map_err)?;
+    tx.execute("DELETE FROM messages WHERE account_id = ?1", [id])
+      .map_err(map_err)?;
+    tx.execute("DELETE FROM accounts WHERE id = ?1", [id])
+      .map_err(map_err)?;
+    tx.commit().map_err(map_err)
+  }
+
+  pub fn set_status(
+    &self,
+    id: &str,
+    auth_state: &str,
+    quota_used: Option<i64>,
+    quota_total: Option<i64>,
+    quota_reset_at: Option<i64>,
+  ) -> Result<(), String> {
+    let conn = self.lock();
+    conn
+      .execute(
+        "UPDATE accounts SET auth_state = ?2, quota_used = ?3, quota_total = ?4, \
+         quota_reset_at = ?5, last_checked_at = ?6 WHERE id = ?1",
+        params![
+          id,
+          auth_state,
+          quota_used,
+          quota_total,
+          quota_reset_at,
+          now_ms()
+        ],
+      )
+      .map_err(map_err)?;
+    Ok(())
+  }
+
+  pub fn append_message(
+    &self,
+    account_id: &str,
+    thread_id: &str,
+    role: &str,
+    content: &str,
+  ) -> Result<Message, String> {
+    let msg = Message {
+      id: uuid::Uuid::new_v4().to_string(),
+      account_id: account_id.to_string(),
+      thread_id: thread_id.to_string(),
+      role: role.to_string(),
+      content: content.to_string(),
+      created_at: now_ms(),
+    };
+    let conn = self.lock();
+    conn
+      .execute(
+        "INSERT INTO messages (id, account_id, thread_id, role, content, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+          msg.id,
+          msg.account_id,
+          msg.thread_id,
+          msg.role,
+          msg.content,
+          msg.created_at
+        ],
+      )
+      .map_err(map_err)?;
+    Ok(msg)
+  }
+
+  pub fn list_messages(
+    &self,
+    account_id: &str,
+    thread_id: &str,
+    limit: usize,
+  ) -> Result<Vec<Message>, String> {
+    let conn = self.lock();
+    let mut stmt = conn
+      .prepare(
+        "SELECT id, account_id, thread_id, role, content, created_at FROM messages \
+         WHERE account_id = ?1 AND thread_id = ?2 ORDER BY created_at ASC LIMIT ?3",
+      )
+      .map_err(map_err)?;
+    let rows = stmt
+      .query_map(params![account_id, thread_id, limit as i64], |row| {
+        Ok(Message {
+          id: row.get(0)?,
+          account_id: row.get(1)?,
+          thread_id: row.get(2)?,
+          role: row.get(3)?,
+          content: row.get(4)?,
+          created_at: row.get(5)?,
+        })
+      })
+      .map_err(map_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+  }
+
+  pub fn settings(&self) -> Settings {
+    let mut settings = Settings::default();
+    let conn = self.lock();
+    let mut stmt = match conn.prepare("SELECT key, value FROM settings") {
+      Ok(s) => s,
+      Err(_) => return settings,
+    };
+    let rows = stmt.query_map([], |row| {
+      Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    if let Ok(rows) = rows {
+      for row in rows.flatten() {
+        match row.0.as_str() {
+          "poll_interval_minutes" => {
+            if let Ok(v) = row.1.parse::<u32>() {
+              settings.poll_interval_minutes = v.clamp(5, 240);
+            }
+          }
+          "global_concurrency" => {
+            if let Ok(v) = row.1.parse::<u32>() {
+              settings.global_concurrency = v.clamp(1, 3);
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    settings
+  }
+
+  pub fn set_settings(&self, patch: &SettingsPatch) -> Result<Settings, String> {
+    let mut current = self.settings();
+    if let Some(v) = patch.poll_interval_minutes {
+      current.poll_interval_minutes = v.clamp(5, 240);
+    }
+    if let Some(v) = patch.global_concurrency {
+      current.global_concurrency = v.clamp(1, 3);
+    }
+    {
+      let conn = self.lock();
+      for (key, value) in [
+        (
+          "poll_interval_minutes",
+          current.poll_interval_minutes.to_string(),
+        ),
+        ("global_concurrency", current.global_concurrency.to_string()),
+      ] {
+        conn
+          .execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+          )
+          .map_err(map_err)?;
+      }
+    }
+    Ok(current)
+  }
+
+  /// 导出备份：不含 cookie / 代理密码（明文导出等于把账号送人）。
+  pub fn export_backup(&self) -> Result<String, String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Backup<'a> {
+      schema_version: i64,
+      exported_at: i64,
+      settings: &'a Settings,
+      accounts: Vec<serde_json::Value>,
+    }
+    let settings = self.settings();
+    let accounts = self
+      .list_accounts()?
+      .into_iter()
+      .map(|a| {
+        serde_json::json!({
+          "id": a.id,
+          "alias": a.alias,
+          "authState": a.auth_state,
+          "quotaUsed": a.quota_used,
+          "quotaTotal": a.quota_total,
+          "createdAt": a.created_at,
+          "hasEgress": a.proxy_url.is_some(),
+          "cookieRedacted": true,
+        })
+      })
+      .collect();
+    serde_json::to_string_pretty(&Backup {
+      schema_version: SCHEMA_VERSION,
+      exported_at: now_ms(),
+      settings: &settings,
+      accounts,
+    })
+    .map_err(map_err)
+  }
+}
+
+fn migrate(conn: &Connection) -> Result<(), String> {
+  let version: i64 = conn
+    .query_row("PRAGMA user_version", [], |row| row.get(0))
+    .map_err(map_err)?;
+  if version >= SCHEMA_VERSION {
+    return Ok(());
+  }
+  if version < 1 {
+    conn
+      .execute_batch(
+        "CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            alias TEXT NOT NULL,
+            cookie_enc BLOB NOT NULL,
+            proxy_url TEXT,
+            auth_state TEXT NOT NULL DEFAULT 'unknown',
+            quota_used INTEGER,
+            quota_total INTEGER,
+            quota_reset_at INTEGER,
+            last_checked_at INTEGER,
+            created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_msg ON messages(account_id, thread_id, created_at);
+         CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+         );",
+      )
+      .map_err(map_err)?;
+  }
+  conn
+    .pragma_update(None, "user_version", SCHEMA_VERSION)
+    .map_err(map_err)
+}
+
+pub fn now_ms() -> i64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() as i64)
+    .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn cookie_is_encrypted_in_db_file() {
+    let store = Store::open_in_memory().unwrap();
+    let account = store
+      .insert_account(
+        "主号",
+        "session=PLAINTEXT_MARKER",
+        "socks5h://u:p@127.0.0.1:1080",
+      )
+      .unwrap();
+    assert_eq!(
+      store.cookie(&account.id).unwrap().as_deref(),
+      Some("session=PLAINTEXT_MARKER")
+    );
+    let conn = store.lock();
+    let blob: Vec<u8> = conn
+      .query_row(
+        "SELECT cookie_enc FROM accounts WHERE id = ?1",
+        [&account.id],
+        |r| r.get(0),
+      )
+      .unwrap();
+    assert!(
+      !blob.windows(9).any(|w| w == b"PLAINTEXT"),
+      "cookie 明文不得出现在密文里"
+    );
+  }
+
+  #[test]
+  fn settings_are_clamped() {
+    let store = Store::open_in_memory().unwrap();
+    let s = store
+      .set_settings(&SettingsPatch {
+        poll_interval_minutes: Some(1),
+        global_concurrency: Some(9),
+      })
+      .unwrap();
+    assert_eq!(s.poll_interval_minutes, 5);
+    assert_eq!(s.global_concurrency, 3);
+  }
+
+  #[test]
+  fn messages_are_scoped_per_account_and_thread() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store
+      .insert_account("a", "c1", "socks5h://127.0.0.1:1080")
+      .unwrap();
+    let b = store
+      .insert_account("b", "c2", "socks5h://127.0.0.1:1080")
+      .unwrap();
+    store.append_message(&a.id, "t1", "user", "hi a").unwrap();
+    store.append_message(&b.id, "t1", "user", "hi b").unwrap();
+    let rows = store.list_messages(&a.id, "t1", 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].content, "hi a");
+  }
+
+  #[test]
+  fn delete_account_drops_messages() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store
+      .insert_account("a", "c1", "socks5h://127.0.0.1:1080")
+      .unwrap();
+    store.append_message(&a.id, "t", "user", "x").unwrap();
+    store.delete_account(&a.id).unwrap();
+    assert!(store.list_messages(&a.id, "t", 10).unwrap().is_empty());
+    assert!(store.get_account(&a.id).unwrap().is_none());
+  }
+}

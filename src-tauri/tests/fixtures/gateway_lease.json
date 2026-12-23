@@ -1,0 +1,22 @@
+{
+  "captured": false,
+  "source": "synthetic-from-code",
+  "note": "hatch/vm/wake 返回 assigned，并给出网关地址。",
+  "wire": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/hatch/vm/wake",
+    "status": 200,
+    "responseBody": {
+      "status": "assigned",
+      "vmId": "vm-7f3a91",
+      "vmName": "vm-7f3a91",
+      "gatewayUrl": "us-east.metaaivm.com"
+    }
+  },
+  "expect": {
+    "lease": "assigned",
+    "vmId": "vm-7f3a91",
+    "noiseWs": "wss://us-east.metaaivm.com/v1/noise"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "captured": false,
+  "source": "synthetic-from-code",
+  "note": "Task 1 用真实账号重录（脱敏 cookie），替换 wire.frameBase64 即可；结构不用改。",
+  "wire": {
+    "kind": "noise-plaintext-chunk",
+    "chunkId": 12345,
+    "frameBase64": "CLlgEAAYASJYElYIARJSCgRQT1NUEg8vY2hhdC9zdWJzY3JpYmUaIAoMY29udGVudC10eXBlEhBhcHBsaWNhdGlvbi9qc29uIhV7ImRlbHRhX3N0cmVhbSI6dHJ1ZX0oAQ=="
+  },
+  "expect": {
+    "streamId": 1,
+    "verb": "POST",
+    "path": "/chat/subscribe",
+    "body": "{\"delta_stream\":true}"
+  }
+}

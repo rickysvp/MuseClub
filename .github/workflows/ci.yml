@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 三绿才算通过：typecheck + clippy -D warnings + test。
+  # 用 macOS runner 是因为 tauri / rusqlite(bundled) 在 Linux 上还要装一堆系统库，
+  # 而目标平台本来就只有 macOS —— CI 环境与交付环境一致，少一类「本地能过 CI 不过」。
+  ci:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # 前端必须先构建：generate_context! 会在编译期把 dist/ 嵌进二进制，
+      # 没有 dist 连 cargo check 都过不去。
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Rust format
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Rust clippy (deny warnings)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Code budget guard
+        run: |
+          # 自有 Rust 代码（不含移植过来的 legacy.rs）与前端代码的行数上限。
+          # 超预算就砍功能，不改上限（方案第五节）。
+          own_rust=$(find src-tauri/src -name '*.rs' ! -name 'legacy.rs' ! -name 'fixture_tests.rs' -exec cat {} + | wc -l | tr -d ' ')
+          ts=$(cat src/*.ts src/*.css | wc -l | tr -d ' ')
+          echo "own rust: $own_rust / 5000"
+          echo "frontend: $ts / 2600"
+          test "$own_rust" -le 5000
+          test "$ts" -le 2600

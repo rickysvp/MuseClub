@@ -1,0 +1,156 @@
+//! IPC 命令面：12 个命令（对照方案第四节第 5 条，命令越少契约越稳）。
+//!
+//! `account_list / add / remove / update / import_cookies / status_refresh /
+//! chat_send / chat_history / chat_cancel / settings_get / settings_set / export`
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+
+use crate::core::registry::StatusSnapshot;
+use crate::store::{Account, Message, Settings, SettingsPatch};
+use crate::AppState;
+
+#[tauri::command]
+pub fn account_list(state: State<'_, AppState>) -> Result<Vec<Account>, String> {
+  state.registry.list()
+}
+
+#[tauri::command]
+pub fn account_add(
+  state: State<'_, AppState>,
+  alias: String,
+  cookie: String,
+  proxy_url: String,
+) -> Result<Account, String> {
+  state.registry.add(&alias, &cookie, &proxy_url)
+}
+
+#[tauri::command]
+pub fn account_remove(state: State<'_, AppState>, id: String) -> Result<(), String> {
+  state.registry.remove(&id)
+}
+
+#[tauri::command]
+pub fn account_update(
+  state: State<'_, AppState>,
+  id: String,
+  alias: Option<String>,
+  cookie: Option<String>,
+  proxy_url: Option<String>,
+) -> Result<Account, String> {
+  state.registry.update(
+    &id,
+    alias.as_deref(),
+    cookie.as_deref(),
+    proxy_url.as_deref(),
+  )
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+  pub imported: usize,
+  pub skipped: usize,
+}
+
+/// CSV：每行 `别名,cookie,代理URL`。空行与注释（#）跳过。
+#[tauri::command]
+pub fn import_cookies(state: State<'_, AppState>, csv: String) -> Result<ImportReport, String> {
+  let registry = &state.registry;
+  let mut imported = 0usize;
+  let mut skipped = 0usize;
+  for (idx, raw) in csv.lines().enumerate() {
+    let line = raw.trim();
+    if line.is_empty() || line.starts_with('#') {
+      continue;
+    }
+    if idx == 0 && line.to_ascii_lowercase().starts_with("alias") {
+      continue;
+    }
+    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+    if parts.len() < 3 {
+      skipped += 1;
+      continue;
+    }
+    match registry.add(parts[0], parts[1], parts[2]) {
+      Ok(_) => imported += 1,
+      Err(err) => {
+        eprintln!("[import] 第 {} 行跳过: {err}", idx + 1);
+        skipped += 1;
+      }
+    }
+  }
+  Ok(ImportReport { imported, skipped })
+}
+
+#[tauri::command]
+pub async fn status_refresh(
+  state: State<'_, AppState>,
+  id: String,
+) -> Result<StatusSnapshot, String> {
+  let registry = Arc::clone(&state.registry);
+  registry.refresh_status(&id).await
+}
+
+#[tauri::command]
+pub fn chat_send(
+  app: AppHandle,
+  state: State<'_, AppState>,
+  account_id: String,
+  prompt: String,
+  thread_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+  let turn_id = state.chat.start(app, account_id, prompt, thread_id)?;
+  Ok(serde_json::json!({ "turnId": turn_id }))
+}
+
+#[tauri::command]
+pub fn chat_history(
+  state: State<'_, AppState>,
+  account_id: String,
+  thread_id: Option<String>,
+) -> Result<Vec<Message>, String> {
+  state.chat.history(&account_id, thread_id.as_deref())
+}
+
+#[tauri::command]
+pub fn chat_cancel(state: State<'_, AppState>, turn_id: String) -> Result<(), String> {
+  state.chat.cancel(&turn_id)
+}
+
+#[tauri::command]
+pub fn settings_get(state: State<'_, AppState>) -> Settings {
+  state.store.settings()
+}
+
+#[tauri::command]
+pub fn settings_set(state: State<'_, AppState>, patch: SettingsPatch) -> Result<Settings, String> {
+  state.store.set_settings(&patch)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+  pub path: String,
+}
+
+#[tauri::command]
+pub fn export(app: AppHandle, state: State<'_, AppState>) -> Result<ExportResult, String> {
+  let content = state.store.export_backup()?;
+  let dir = app
+    .path()
+    .app_data_dir()
+    .map_err(|e| format!("取应用数据目录失败: {e}"))?
+    .join("exports");
+  std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+  let path = dir.join(format!(
+    "muse-manager-backup-{}.json",
+    crate::store::db::now_ms()
+  ));
+  std::fs::write(&path, content).map_err(|e| format!("写备份文件失败: {e}"))?;
+  Ok(ExportResult {
+    path: path.to_string_lossy().to_string(),
+  })
+}

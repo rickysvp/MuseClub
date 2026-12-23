@@ -1,0 +1,15 @@
+{
+  "captured": false,
+  "source": "synthetic-from-code",
+  "note": "auth/check 200 且 {ok:true}。",
+  "wire": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/auth/check",
+    "status": 200,
+    "responseBody": "{\"ok\":true}"
+  },
+  "expect": {
+    "outcome": "ok"
+  }
+}
