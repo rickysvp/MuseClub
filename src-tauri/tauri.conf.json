@@ -17,11 +17,14 @@
         "title": "Muse Manager",
         "width": 1040,
         "height": 720,
-        "minWidth": 820,
-        "minHeight": 560,
+        "minWidth": 900,
+        "minHeight": 600,
         "center": true,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "backgroundColor": "#0b0b0c"
       }
     ],
     "security": {

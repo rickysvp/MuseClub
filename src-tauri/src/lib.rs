@@ -101,21 +101,26 @@ pub fn run() {
       scheduler::spawn(app.handle().clone(), registry, store);
 
       // dev 自检（只 debug 构建有）：点真实控件，不绕过前端 handler。
-      //   MUSE_UI_OPEN_EDIT=1        打开「编辑账号」弹窗
-      //   MUSE_UI_THREAD=<n>         把会话下拉切到第 n 项（0=默认会话，1..=上游会话）
-      //   MUSE_UI_PAUSE=1            点一下暂停/启用
-      // 桌面点击在这台机器上会误触别的窗口，所以用 eval 点自己的 DOM。
+      // 桌面点击在这台机器上会误触别的窗口，所以一律用 eval 点自己的 DOM；
+      // 时序由 Rust 侧 tokio 计时驱动（窗口被遮住时前端 setTimeout 会被 WebKit 节流）。
       #[cfg(debug_assertions)]
       if let Some(window) = app.get_webview_window("main") {
-        let script = ui_selftest_script();
-        if !script.is_empty() {
-          let delay_ms = ui_selftest_delay_ms();
+        let steps = ui_selftest_steps();
+        if !steps.is_empty() {
           tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            if let Err(err) = window.eval(&script) {
-              eprintln!("[ui-selftest] eval 失败: {err}");
-            } else {
-              eprintln!("[ui-selftest] 已执行: {script}");
+            let mut elapsed = 0u64;
+            for (at, js) in &steps {
+              eprintln!("[ui-selftest] step@{at}ms {js}");
+            }
+            for (at, js) in steps {
+              let wait = at.saturating_sub(elapsed);
+              if wait > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+              }
+              elapsed = at;
+              if let Err(err) = window.eval(&js) {
+                eprintln!("[ui-selftest] step@{at}ms 失败: {err}");
+              }
             }
           });
         }
@@ -153,51 +158,215 @@ pub fn run() {
     .expect("MuseManager 启动失败");
 }
 
-/// dev 自检脚本：把环境变量翻译成「点自己页面上的按钮」的 JS。没有变量就是空串。
+/// dev 自检步骤：把环境变量翻译成 (相对启动的毫秒, JS) 列表，由 Rust 侧顺序 eval。
 #[cfg(debug_assertions)]
-fn ui_selftest_script() -> String {
-  let mut parts: Vec<String> = Vec::new();
-  if std::env::var("MUSE_UI_SAVE_EDIT").is_ok() {
-    // 打开弹窗 → 延迟提交表单，走真实 saveEdit（别名原样回写 = 只验证保存链路）。
-    parts.push(
-      "document.getElementById('btn-edit')?.click();setTimeout(()=>document.getElementById('edit-form')?.requestSubmit(),900);"
-        .to_string(),
-    );
-  } else if std::env::var("MUSE_UI_OPEN_EDIT").is_ok() {
-    parts.push("document.getElementById('btn-edit')?.click();".to_string());
-  }
-  if let Ok(raw) = std::env::var("MUSE_UI_THREAD") {
-    // 按 value 切（不是下标）：上游会话列表是异步回来的，等它出现在 options 里再切。
-    let id: String = raw
+fn ui_selftest_steps() -> Vec<(u64, String)> {
+  let mut steps: Vec<(u64, String)> = Vec::new();
+  let at = |name: &str, default_ms: u64| -> u64 {
+    std::env::var(name)
+      .ok()
+      .and_then(|raw| raw.trim().parse::<u64>().ok())
+      .unwrap_or(default_ms)
+  };
+  let base = at("MUSE_UI_DELAY_MS", 3_000);
+
+  // 通用的状态播报器：任何一步之后都能把「选中会话 / 消息数 / 焦点」打回 stdout。
+  const NOTE_FN: &str = "window.__mmNote=(tag)=>{window.__TAURI__.core.invoke('debug_note',{text:'note@'+tag+' thread='+(document.querySelector('.thread.selected')?.dataset.threadId??'-')+' msgs='+document.querySelectorAll('#messages .msg').length+' gap='+(()=>{const m=document.getElementById('messages');return m?Math.round(m.scrollHeight-m.scrollTop-m.clientHeight):-1;})()+' jump='+(!document.getElementById('jump-latest').hidden)+' focus='+(document.activeElement?.id||document.activeElement?.tagName)+' dialog='+(document.querySelector('dialog[open]')?.id??'none')});};";
+
+  // ---- t=base：一次性动作（主题、开弹窗、看大图、暂停、点某个选择器）
+  let mut first: Vec<String> = vec![NOTE_FN.to_string()];
+  if let Ok(raw) = std::env::var("MUSE_UI_THEME") {
+    let theme: String = raw
+      .trim()
       .chars()
-      .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+      .filter(|c| c.is_ascii_alphabetic())
       .collect();
-    if !id.is_empty() {
-      parts.push(format!(
-        "(()=>{{const id='{id}';const tick=(n)=>{{const s=document.getElementById('thread-select');if(!s)return;if([...s.options].some(o=>o.value===id)){{s.value=id;s.dispatchEvent(new Event('change'));}}else if(n<80){{setTimeout(()=>tick(n+1),500);}}}};tick(0);}})();"
+    if theme == "light" || theme == "dark" {
+      first.push(format!(
+        "localStorage.setItem('mm.theme','{theme}');document.documentElement.dataset.theme='{theme}';"
       ));
     }
   }
-  if std::env::var("MUSE_UI_DUMP").is_ok() {
-    // 把下拉里的选项（值 + 文案）和当前选中值打回 stdout，用来确认会话列表真的画出来了。
-    parts.push(
-      r#"setTimeout(()=>window.__TAURI__.core.invoke('debug_note',{text:'threads='+[...document.querySelectorAll('#thread-select option')].map(o=>o.textContent+' <'+o.value+'>').join(' | ')+' selected='+document.getElementById('thread-select').value+' msgs='+document.querySelectorAll('#messages .msg').length+' gap='+(()=>{const m=document.getElementById('messages');return m.scrollHeight-m.scrollTop-m.clientHeight;})()+' imgs='+[...document.querySelectorAll('#messages img')].map(i=>i.naturalWidth+'x'+i.naturalHeight).join(',')}),2500);"#.to_string(),
-    );
+  if std::env::var("MUSE_UI_SAVE_EDIT").is_ok() {
+    first.push("document.getElementById('btn-edit')?.click();".to_string());
+    steps.push((
+      base + 1_200,
+      "document.getElementById('edit-form')?.requestSubmit();".to_string(),
+    ));
+  } else if std::env::var("MUSE_UI_OPEN_EDIT").is_ok() {
+    first.push("document.getElementById('btn-edit')?.click();".to_string());
+  }
+  if std::env::var("MUSE_UI_OPEN_LIGHTBOX").is_ok() {
+    first.push("document.querySelector('#messages img')?.click();".to_string());
   }
   if std::env::var("MUSE_UI_PAUSE").is_ok() {
-    // 暂停按钮没有专属 class，用 title 找（改了 title 文案这段也要跟着改）。
-    parts.push(
-      "document.querySelector('.account button[title=\"暂停这个账号\"], .account button[title=\"启用这个账号\"]')?.click();".to_string(),
-    );
+    first.push("document.getElementById('btn-pause')?.click();".to_string());
   }
-  parts.join("")
+  if let Ok(raw) = std::env::var("MUSE_UI_CLICK") {
+    let sel: String = raw
+      .trim()
+      .chars()
+      .filter(|c| {
+        c.is_ascii_alphanumeric()
+          || matches!(c, '#' | '.' | '-' | '_' | '[' | ']' | '=' | '"' | '\'')
+      })
+      .collect();
+    if !sel.is_empty() {
+      first.push(format!("document.querySelector('{sel}')?.click();"));
+    }
+  }
+  if !first.is_empty() {
+    steps.push((base, first.join("")));
+  }
+
+  // ---- 会话切换：id1 立即点，id1>id2 时 6 秒后再点 id2（列表异步回来，点前各重试一次）
+  if let Ok(raw) = std::env::var("MUSE_UI_THREAD") {
+    let clean = |part: &str| -> String {
+      part
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect()
+    };
+    let mut chain = raw.split('>');
+    let first_id = chain.next().map(clean).unwrap_or_default();
+    let second_id = chain.next().map(clean).unwrap_or_default();
+    let click = |id: &str| {
+      format!("document.querySelector('#thread-list [data-thread-id=\"{id}\"]')?.click();")
+    };
+    if !first_id.is_empty() {
+      steps.push((base + 1_000, click(&first_id)));
+      steps.push((
+        base + 2_600,
+        "window.__mmNote?.('after-first');".to_string(),
+      ));
+      steps.push((base + 3_500, click(&first_id)));
+      if !second_id.is_empty() {
+        steps.push((base + 7_000, click(&second_id)));
+        steps.push((
+          base + 8_600,
+          "window.__mmNote?.('after-second');".to_string(),
+        ));
+        steps.push((base + 9_000, click(&second_id)));
+      }
+    }
+  }
+
+  // ---- 键盘：按顺序派发真实 KeyboardEvent，每次之后把焦点/弹窗/选中态打回 stdout
+  if let Ok(raw) = std::env::var("MUSE_UI_KEYS") {
+    steps.push((
+      base + 500,
+      "window.__mmKeyNote=(k)=>{const q=(s)=>{const e=document.querySelector(s);return e?(e.id||e.dataset.threadId||e.dataset.id||e.tagName):'none'};window.__TAURI__.core.invoke('debug_note',{text:'key='+k+' focus='+(document.activeElement?.id||document.activeElement?.tagName||'none')+' dialog='+(document.querySelector('dialog[open]')?.id??'none')+' account='+(document.querySelector('.account.selected')?.dataset.id??'-')+' thread='+(document.querySelector('.thread.selected')?.dataset.threadId??'-')+' promptLen='+document.getElementById('prompt').value.length+' search='+document.getElementById('search').value});};".to_string(),
+    ));
+    let mut cursor = base + 2_000;
+    for item in raw.split(';') {
+      let mut fields = item.split('|');
+      let name = fields.next().unwrap_or("").trim().to_string();
+      let step: u64 = fields
+        .next()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(1_500);
+      cursor += step;
+      if let Some(js) = key_event_js(&name) {
+        steps.push((cursor, js));
+        steps.push((cursor + 500, format!("window.__mmKeyNote?.('{name}');")));
+      }
+    }
+  }
+
+  // ---- 滚到顶部（验证「手动上滚不抢」与 ↓ 新消息 浮标）
+  if std::env::var("MUSE_UI_SCROLL_TOP").is_ok() {
+    let ms = at("MUSE_UI_SCROLL_MS", base + 12_000);
+    steps.push((
+      ms,
+      "(()=>{const m=document.getElementById('messages');m.scrollTop=0;m.dispatchEvent(new Event('scroll'));})();"
+        .to_string(),
+    ));
+  }
+
+  // ---- 最后一次量尺寸
+  if std::env::var("MUSE_UI_DUMP").is_ok() {
+    steps.push((
+      at("MUSE_UI_DUMP_MS", base + 3_000),
+      DUMP_JS.replace("__AT__", "0"),
+    ));
+  }
+
+  steps.sort_by_key(|(at, _)| *at);
+  steps
 }
 
+/// 把 `meta+shift+a` / `down` / `escape` 翻译成一次真实的 KeyboardEvent 派发。
 #[cfg(debug_assertions)]
-fn ui_selftest_delay_ms() -> u64 {
-  // 等前端把账号、历史、会话列表都画出来再点；会话列表要等 Noise 请求回来。
-  std::env::var("MUSE_UI_DELAY_MS")
-    .ok()
-    .and_then(|raw| raw.trim().parse::<u64>().ok())
-    .unwrap_or(5_000)
+fn key_event_js(raw: &str) -> Option<String> {
+  let mut meta = false;
+  let mut shift = false;
+  let mut key = String::new();
+  for part in raw.split('+') {
+    match part.trim().to_ascii_lowercase().as_str() {
+      "meta" | "cmd" => meta = true,
+      "shift" => shift = true,
+      "down" => key = "ArrowDown".to_string(),
+      "up" => key = "ArrowUp".to_string(),
+      "escape" | "esc" => key = "Escape".to_string(),
+      "space" => key = " ".to_string(),
+      "enter" | "return" => key = "Enter".to_string(),
+      other if !other.is_empty() => key = other.to_string(),
+      _ => {}
+    }
+  }
+  if key.is_empty() {
+    return None;
+  }
+  let key = js_quote(&key);
+  Some(format!(
+    "window.dispatchEvent(new KeyboardEvent('keydown',{{key:{key},metaKey:{meta},shiftKey:{shift},bubbles:true,cancelable:true}}));"
+  ))
 }
+
+/// 只可能是一两个 ASCII 字符（字母/逗号/空格），手写引号即可，不引 serde。
+#[cfg(debug_assertions)]
+fn js_quote(raw: &str) -> String {
+  let mut out = String::from("'");
+  for ch in raw.chars() {
+    match ch {
+      '\\' => out.push_str("\\\\"),
+      '\'' => out.push_str("\\'"),
+      _ => out.push(ch),
+    }
+  }
+  out.push('\'');
+  out
+}
+
+/// 把界面尺寸 / 关键 DOM 数值打回 stdout（截图之外的自证材料）。
+#[cfg(debug_assertions)]
+const DUMP_JS: &str = r#"(()=>{
+  const px=(el)=>{if(!el)return 'na';const r=el.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height);};
+  const h=(el)=>el?Math.round(el.getBoundingClientRect().height):-1;
+  const threads=[...document.querySelectorAll('#thread-list .thread')].map(r=>r.dataset.threadId+'|'+r.textContent.trim().replace(/\s+/g,' ')+'|'+Math.round(r.getBoundingClientRect().height));
+  const accounts=[...document.querySelectorAll('#account-list .account')].map(r=>r.textContent.trim().replace(/\s+/g,' ')+'|'+Math.round(r.getBoundingClientRect().height));
+  const imgs=[...document.querySelectorAll('#messages img')].map(i=>i.naturalWidth+'x'+i.naturalHeight);
+  const m=document.getElementById('messages');
+  const gap=m?Math.round(m.scrollHeight-m.scrollTop-m.clientHeight):-1;
+  window.__TAURI__.core.invoke('debug_note',{text:'theme='+document.documentElement.dataset.theme
+    +' win='+px(document.getElementById('app'))
+    +' sidebar='+px(document.getElementById('sidebar'))
+    +' threads='+px(document.getElementById('threads-pane'))
+    +' toolbar='+h(document.querySelector('.toolbar'))
+    +' composer='+h(document.querySelector('.composer-card'))
+    +' acctRow='+h(document.querySelector('#account-list .account'))
+    +' threadRow='+h(document.querySelector('#thread-list .thread'))
+    +' msgs='+document.querySelectorAll('#messages .msg').length
+    +' gap='+gap
+    +' imgs='+imgs.join(',')
+    +' imgW='+(document.querySelector('#messages img')?Math.round(document.querySelector('#messages img').getBoundingClientRect().width):-1)
+    +' dialog='+(document.querySelector('dialog[open]')?.id??'none')
+    +' lightbox='+(!document.getElementById('lightbox').hidden)
+    +' jump='+(!document.getElementById('jump-latest').hidden)
+    +' glow='+(document.querySelector('.account.selected')?.textContent.trim().replace(/\s+/g,' ')??'none')
+    +'\n  threads='+threads.join(' ; ')
+    +'\n  accounts='+accounts.join(' ; ')
+    +'\n  hint='+(document.getElementById('send-hint').textContent||'-')
+    +'\n  btn='+(document.getElementById('btn-send').textContent||'-')
+  });
+})();"#;

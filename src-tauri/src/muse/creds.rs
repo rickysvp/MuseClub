@@ -98,6 +98,16 @@ pub fn len() -> usize {
 mod tests {
   use super::*;
 
+  /// 缓存是进程级静态量，测试默认并行跑：两个用例互相 clear_all() 会踩。
+  /// 用一把进程内锁把它们串起来（只影响测试，不进生产路径）。
+  fn solo() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK
+      .get_or_init(|| Mutex::new(()))
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
   fn sample(token: &str) -> MuseGatewayCreds {
     MuseGatewayCreds {
       vm_id: "vm".into(),
@@ -109,6 +119,7 @@ mod tests {
 
   #[test]
   fn invalidate_is_scoped_to_one_account() {
+    let _guard = solo();
     clear_all();
     put("acc-a", sample("token-a"));
     put("acc-b", sample("token-b"));
@@ -122,6 +133,7 @@ mod tests {
 
   #[test]
   fn cache_key_is_case_insensitive() {
+    let _guard = solo();
     clear_all();
     put("ACC-C", sample("token-c"));
     assert!(get("acc-c").is_some());

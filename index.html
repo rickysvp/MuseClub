@@ -1,114 +1,242 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
     <title>Muse Manager</title>
   </head>
   <body>
     <div id="app">
+      <!-- ── 232 账号栏 ─────────────────────────────────────── -->
       <aside id="sidebar">
-        <header class="sidebar-head">
-          <span class="brand">MUSE</span>
-          <span class="brand-sub">manager</span>
-          <button id="btn-add" class="ghost" title="新增账号">+</button>
-        </header>
-        <input id="filter" class="filter" type="search" placeholder="搜索账号" autocomplete="off" />
-        <button id="btn-login" class="login-btn">登录新账号</button>
-        <ul id="account-list" class="account-list"></ul>
+        <div class="titlebar" data-tauri-drag-region>
+          <div class="brand" data-tauri-drag-region>
+            <span class="brand-mark">MUSE</span>
+            <span class="brand-sub">MANAGER</span>
+          </div>
+        </div>
+
+        <div class="side-section">
+          <div class="side-label">账号</div>
+          <ul id="account-list" class="account-list" role="listbox" aria-label="账号"></ul>
+        </div>
+
         <footer class="sidebar-foot">
-          <span id="egress-mode" class="dim">出口：—</span>
-          <button id="btn-settings" class="ghost" title="设置">⚙</button>
+          <button id="btn-login" class="foot-btn" title="登录新账号（⌘⇧A）">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M6.5 3H3.5v10h3M9 5.5 11.5 8 9 10.5M11.5 8H6.5" />
+            </svg>
+            <span>登录新账号</span>
+          </button>
+          <button id="btn-settings" class="foot-btn" title="设置（⌘,）">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1" />
+            </svg>
+            <span>设置</span>
+          </button>
         </footer>
       </aside>
-      <main id="pane">
-        <div id="empty" class="empty">
-          <p class="empty-title">没有选中的账号</p>
-          <p class="dim">左侧列表里选一个账号，或先导入 Cookie。</p>
+
+      <!-- ── 260 会话栏 ─────────────────────────────────────── -->
+      <nav id="threads-pane" aria-label="会话">
+        <div class="threads-head">
+          <label class="search" for="search">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.2" />
+              <path d="M10.4 10.4 13.5 13.5" />
+            </svg>
+            <input id="search" type="search" placeholder="搜索会话" autocomplete="off" spellcheck="false" />
+          </label>
+          <button id="btn-thread-new" class="icon-btn" title="新建会话（⌘N）">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>
+          </button>
         </div>
+        <ul id="thread-list" class="thread-list" role="listbox" aria-label="会话列表"></ul>
+      </nav>
+
+      <!-- ── 主区 ───────────────────────────────────────────── -->
+      <main id="pane">
+        <div id="empty" class="empty-state">
+          <p class="empty-title">还没有账号</p>
+          <p class="empty-copy">登录一个 Muse 账号后，这里的会话、图片和视频都会同步到本机。</p>
+          <button id="btn-login-empty" class="primary" title="登录 Muse 账号（⌘⇧A）">登录 Muse 账号</button>
+        </div>
+
         <section id="chat-view" class="chat-view" hidden>
-          <header class="chat-head">
-            <div>
-              <h1 id="chat-alias" class="chat-alias">—</h1>
-              <p id="chat-meta" class="dim">—</p>
+          <header class="toolbar" data-tauri-drag-region>
+            <div class="toolbar-info">
+              <h1 id="chat-alias" class="toolbar-alias">—</h1>
+              <div id="toolbar-meta" class="toolbar-meta"></div>
             </div>
-            <div class="chat-actions">
-              <select id="thread-select" class="thread-select" title="切换会话">
-                <option value="default">默认会话</option>
-              </select>
-              <button id="btn-thread-new" class="ghost" title="开一个本地新会话">＋会话</button>
-              <button id="btn-edit" class="ghost" title="编辑这个账号">编辑</button>
-              <button id="btn-status" class="ghost">刷新状态</button>
+            <div class="toolbar-actions">
+              <button id="btn-edit" class="icon-btn" title="编辑账号">
+                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M10.8 3.2l2 2-7 7-2.8.8.8-2.8 7-7z" />
+                  <path d="M3 13.5h10" />
+                </svg>
+              </button>
+              <button id="btn-pause" class="icon-btn" title="暂停这个账号">
+                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.2v7.6M10 4.2v7.6" /></svg>
+              </button>
+              <button id="btn-status" class="icon-btn" title="刷新状态与额度">
+                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+                  <path d="M13.2 2.6v2.6h-2.6" />
+                </svg>
+              </button>
+              <button id="btn-export" class="icon-btn" title="导出备份">
+                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 10.6V2.8M5.2 5.4 8 2.6l2.8 2.8M3 10.6v2.4h10v-2.4" />
+                </svg>
+              </button>
             </div>
           </header>
-          <p id="egress-warning" class="banner warn" hidden>
-            直连中：请求从本机 IP 直接发出，未配置出口。要隔离就给这个账号配固定代理（编辑 → 出口代理）。
-          </p>
-          <div id="messages" class="messages" aria-live="polite"></div>
+
+          <div class="chat-body">
+            <div id="messages" class="messages" aria-live="polite"></div>
+            <button id="jump-latest" class="jump-latest" hidden>↓ 新消息</button>
+          </div>
+
           <form id="composer" class="composer">
-            <textarea id="prompt" rows="3" placeholder="输入消息，⌘↵ 发送"></textarea>
-            <div class="composer-row">
-              <span id="send-hint" class="dim"></span>
-              <button id="btn-send" type="submit" class="primary">发送</button>
+            <div class="composer-card">
+              <textarea id="prompt" rows="1" placeholder="问点什么…" spellcheck="false"></textarea>
+              <div class="composer-foot">
+                <span class="composer-hints">
+                  <span id="send-hint" class="composer-hint"></span>
+                  <span class="kbd-hint"><kbd>⌘</kbd><kbd>↩</kbd> 发送</span>
+                </span>
+                <button id="btn-send" type="submit" class="primary send-btn">发送</button>
+              </div>
             </div>
           </form>
         </section>
       </main>
-      <dialog id="account-dialog" class="dialog">
-        <form id="account-form" method="dialog">
-          <h2 id="dialog-title">新增账号</h2>
-          <label>别名<input id="f-alias" required maxlength="40" placeholder="例如：主号" /></label>
-          <label>Cookie<input id="f-cookie" required placeholder="粘贴 muse.ai 的 Cookie 串" /></label>
-          <label>出口代理（可留空）<input id="f-proxy" placeholder="socks5h://user:pass@host:port（留空 = 直连）" /></label>
-          <p class="dim small">留空则直连并在界面上标警告；填了代理就不再走直连（fail-closed 不回退）。</p>
-          <p id="form-error" class="error" hidden></p>
-          <menu>
-            <button value="cancel" class="ghost" formnovalidate>取消</button>
-            <button type="submit" value="ok" class="primary">保存</button>
-          </menu>
-        </form>
-      </dialog>
-      <dialog id="edit-dialog" class="dialog">
-        <form id="edit-form" method="dialog">
-          <h2 id="edit-title">编辑账号</h2>
-          <label>别名<input id="e-alias" required maxlength="40" /></label>
-          <label>出口代理<input id="e-proxy" placeholder="socks5h://user:pass@host:port（留空 = 直连）" /></label>
-          <label>Cookie<textarea id="e-cookie" rows="2" placeholder="留空 = 不改；粘贴新 Cookie 会替换旧的"></textarea></label>
-          <p id="edit-hint" class="dim small"></p>
-          <p id="edit-error" class="error" hidden></p>
-          <menu>
-            <button value="cancel" class="ghost" formnovalidate>取消</button>
-            <button type="submit" value="ok" class="primary">保存</button>
-          </menu>
-        </form>
-      </dialog>
-      <dialog id="login-dialog" class="dialog">
-        <form id="login-form" method="dialog">
-          <h2>登录新账号</h2>
-          <label>别名<input id="l-alias" required maxlength="40" placeholder="例如：主号" /></label>
-          <p id="login-status" class="dim small">点「开始登录」后会弹出一个独立窗口，在里面登录 muse.ai 即可。</p>
-          <p id="login-error" class="error" hidden></p>
-          <menu>
-            <button id="btn-login-cancel" value="cancel" class="ghost" formnovalidate>取消</button>
-            <button id="btn-login-go" type="button" class="primary">开始登录</button>
-          </menu>
-        </form>
-      </dialog>
-      <dialog id="settings-dialog" class="dialog">
-        <form id="settings-form" method="dialog">
-          <h2>设置</h2>
-          <label>状态轮询间隔（分钟）<input id="f-poll" type="number" min="5" max="240" step="1" /></label>
-          <label>全局并发（1 = 严格串行）<input id="f-concurrency" type="number" min="1" max="3" step="1" /></label>
-          <label class="check"><input id="f-allow-direct" type="checkbox" />允许直连（未配置出口的账号直接打上游）</label>
-          <p class="dim small">debug 构建默认开、release 构建默认关（生产 fail-closed）。</p>
-          <menu>
-            <button value="cancel" class="ghost" formnovalidate>取消</button>
-            <button type="submit" value="ok" class="primary">保存</button>
-          </menu>
-        </form>
-      </dialog>
     </div>
+
+    <!-- ── sheet：登录 ───────────────────────────────────────── -->
+    <dialog id="login-dialog" class="sheet">
+      <form id="login-form" method="dialog">
+        <div class="sheet-progress" hidden></div>
+        <header class="sheet-head"><h2>登录新账号</h2></header>
+        <div class="sheet-body">
+          <label class="field">
+            <span>别名</span>
+            <input id="l-alias" required maxlength="40" placeholder="例如：主号" />
+          </label>
+          <p id="login-status" class="sheet-note">点「开始登录」会弹出一个独立窗口，在里面登录 muse.ai 即可。</p>
+          <p id="login-error" class="sheet-error" hidden></p>
+        </div>
+        <footer class="sheet-foot">
+          <button id="btn-manual" type="button" class="link-btn">粘贴 Cookie 手动添加</button>
+          <span class="spacer"></span>
+          <button id="btn-login-cancel" value="cancel" class="ghost" formnovalidate>取消</button>
+          <button id="btn-login-go" type="button" class="primary">开始登录</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- ── sheet：手动添加（cookie 粘贴） ───────────────────── -->
+    <dialog id="account-dialog" class="sheet">
+      <form id="account-form" method="dialog">
+        <div class="sheet-progress" hidden></div>
+        <header class="sheet-head"><h2>粘贴 Cookie 添加</h2></header>
+        <div class="sheet-body">
+          <label class="field">
+            <span>别名</span>
+            <input id="f-alias" required maxlength="40" placeholder="例如：主号" />
+          </label>
+          <label class="field">
+            <span>Cookie</span>
+            <textarea id="f-cookie" rows="3" required placeholder="粘贴 muse.ai 的 Cookie 串"></textarea>
+          </label>
+          <label class="field">
+            <span>出口代理（可留空 = 直连）</span>
+            <input id="f-proxy" placeholder="socks5h://user:pass@host:port" />
+          </label>
+          <p class="sheet-note">填了代理就 fail-closed，不回退直连；留空则请求走本机 IP。</p>
+          <p id="form-error" class="sheet-error" hidden></p>
+        </div>
+        <footer class="sheet-foot">
+          <span class="spacer"></span>
+          <button value="cancel" class="ghost" formnovalidate>取消</button>
+          <button type="submit" value="ok" class="primary">保存</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- ── sheet：编辑账号 ───────────────────────────────────── -->
+    <dialog id="edit-dialog" class="sheet">
+      <form id="edit-form" method="dialog">
+        <div class="sheet-progress" hidden></div>
+        <header class="sheet-head"><h2 id="edit-title">编辑账号</h2></header>
+        <div class="sheet-body">
+          <label class="field">
+            <span>别名</span>
+            <input id="e-alias" required maxlength="40" />
+          </label>
+          <label class="field">
+            <span>出口代理（留空 = 直连）</span>
+            <input id="e-proxy" placeholder="socks5h://user:pass@host:port" />
+          </label>
+          <label class="field">
+            <span>Cookie（留空 = 不改）</span>
+            <textarea id="e-cookie" rows="2" placeholder="粘贴新 Cookie 会替换旧的"></textarea>
+          </label>
+          <p id="edit-hint" class="sheet-note"></p>
+          <p id="edit-error" class="sheet-error" hidden></p>
+        </div>
+        <footer class="sheet-foot">
+          <button id="btn-delete" type="button" class="danger-text">删除账号</button>
+          <span class="spacer"></span>
+          <button value="cancel" class="ghost" formnovalidate>取消</button>
+          <button type="submit" value="ok" class="primary">保存</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- ── sheet：设置 ───────────────────────────────────────── -->
+    <dialog id="settings-dialog" class="sheet">
+      <form id="settings-form" method="dialog">
+        <div class="sheet-progress" hidden></div>
+        <header class="sheet-head"><h2>设置</h2></header>
+        <div class="sheet-body">
+          <label class="field">
+            <span>外观</span>
+            <select id="f-theme">
+              <option value="system">跟随系统</option>
+              <option value="dark">深色</option>
+              <option value="light">浅色</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>状态轮询间隔（分钟）</span>
+            <input id="f-poll" type="number" min="5" max="240" step="1" />
+          </label>
+          <label class="field">
+            <span>全局并发（1 = 严格串行）</span>
+            <input id="f-concurrency" type="number" min="1" max="3" step="1" />
+          </label>
+          <label class="field check">
+            <input id="f-allow-direct" type="checkbox" />
+            <span>允许直连（未配出口的账号直接打上游）</span>
+          </label>
+          <p class="sheet-note">debug 构建默认开、release 默认关（生产 fail-closed）。</p>
+        </div>
+        <footer class="sheet-foot">
+          <span class="spacer"></span>
+          <button value="cancel" class="ghost" formnovalidate>取消</button>
+          <button type="submit" value="ok" class="primary">保存</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- ── 全屏看图 ─────────────────────────────────────────── -->
+    <div id="lightbox" class="lightbox" hidden>
+      <img id="lightbox-img" alt="" />
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
