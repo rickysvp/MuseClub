@@ -16,7 +16,7 @@ tauri-build = { version = "=2.7.5", features = [] }
 # 依赖预算：13 个运行时依赖（方案写 12 个，另加 futures-util —— 协议层的
 # SinkExt/StreamExt 直接依赖它，省掉它就得改写移植代码，不划算）+ aes-gcm（见 README 偏差说明）。
 [dependencies]
-tauri = { version = "=2.12.6", features = [] }
+tauri = { version = "=2.12.6", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
@@ -34,7 +34,7 @@ aes-gcm = "0.10"
 # 桌面端需要 `unstable`：WebviewWindowBuilder 的自定义 data store 相关能力在这个特性后面
 # （对照上游 Agents/src-tauri/Cargo.toml 的 desktop 段）。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri = { version = "=2.12.6", features = ["unstable"] }
+tauri = { version = "=2.12.6", features = ["protocol-asset", "unstable"] }
 
 # macOS 专用：读 WKWebsiteDataStore 里的 cookie。版本照抄上游 platform.rs 所用组合，
 # 只做「读」这一个方向（写 cookie 走 account_update 明文导入，不需要 objc）。
@@ -66,3 +66,8 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# http-range 只有 `protocol-asset`（asset 协议，前端 convertFileSrc 用）才需要。
+# 本机 cargo 拉不动 crates.io（代理不通、离线可编），所以把 4.8KB 的源码 vendor 进来。
+[patch.crates-io]
+http-range = { path = "vendor/http-range" }

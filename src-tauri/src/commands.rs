@@ -158,6 +158,128 @@ pub fn chat_cancel(state: State<'_, AppState>, turn_id: String) -> Result<(), St
   state.chat.cancel(&turn_id)
 }
 
+/// 暂停 / 启用账号（只影响本客户端：暂停后不发送、不自动刷状态）。
+/// dev 调试通道：前端把一行字打到 stdout（WebKit 的 console 在 bundle 里看不到）。
+/// release 构建里没有这个命令。
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn debug_note(text: String) {
+  eprintln!("[fe] {text}");
+}
+
+#[tauri::command]
+pub fn account_pause(
+  state: State<'_, AppState>,
+  id: String,
+  paused: bool,
+) -> Result<Account, String> {
+  state.registry.set_paused(&id, paused)
+}
+
+/// 会话切换器的一行：本地 thread 与上游 session 合并后的视图。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadView {
+  pub id: String,
+  pub title: String,
+  pub source: &'static str,
+  pub message_count: i64,
+  pub last_at: i64,
+  pub snippet: String,
+  pub is_primary: bool,
+  pub is_thread: bool,
+  pub pinned: bool,
+  pub unread: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadListResult {
+  pub threads: Vec<ThreadView>,
+  /// 上游拉取失败时的原因（本地 thread 仍然返回，UI 只提示不阻塞）。
+  pub upstream_error: Option<String>,
+}
+
+/// 会话列表：本地 thread（有历史才能切）+ 上游 session（Muse 里真实存在的会话）。
+#[tauri::command]
+pub async fn thread_list(
+  state: State<'_, AppState>,
+  account_id: String,
+) -> Result<ThreadListResult, String> {
+  let local = state.chat.threads(&account_id)?;
+  let (upstream, upstream_error) = match state.registry.list_sessions(&account_id).await {
+    Ok(rows) => (rows, None),
+    Err(err) => (Vec::new(), Some(err)),
+  };
+
+  let mut threads: Vec<ThreadView> = Vec::new();
+  for row in &local {
+    threads.push(ThreadView {
+      id: row.thread_id.clone(),
+      title: if row.thread_id == "default" {
+        "默认会话".to_string()
+      } else if let Some(hit) = upstream.iter().find(|s| s.id == row.thread_id) {
+        session_title(hit)
+      } else {
+        row.preview.chars().take(24).collect()
+      },
+      source: "local",
+      message_count: row.message_count,
+      last_at: row.last_at,
+      snippet: row.preview.clone(),
+      is_primary: false,
+      is_thread: false,
+      pinned: false,
+      unread: 0,
+    });
+  }
+  for session in &upstream {
+    if local.iter().any(|row| row.thread_id == session.id) {
+      // 本地已有历史：补上上游的元信息（主角是本地那条）。
+      if let Some(hit) = threads.iter_mut().find(|t| t.id == session.id) {
+        hit.source = "both";
+        hit.title = session_title(session);
+        hit.snippet = session.snippet.clone();
+        hit.is_primary = session.is_primary;
+        hit.is_thread = session.is_thread;
+        hit.pinned = session.pinned;
+        hit.unread = session.unread;
+        hit.last_at = hit.last_at.max(session.updated_at.unwrap_or(0));
+      }
+      continue;
+    }
+    threads.push(ThreadView {
+      id: session.id.clone(),
+      title: session_title(session),
+      source: "upstream",
+      message_count: 0,
+      last_at: session.updated_at.unwrap_or(0),
+      snippet: session.snippet.clone(),
+      is_primary: session.is_primary,
+      is_thread: session.is_thread,
+      pinned: session.pinned,
+      unread: session.unread,
+    });
+  }
+  threads.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_at.cmp(&a.last_at)));
+  Ok(ThreadListResult {
+    threads,
+    upstream_error,
+  })
+}
+
+fn session_title(session: &crate::muse::threads::SessionInfo) -> String {
+  let title = session.title.trim();
+  if !title.is_empty() {
+    return title.chars().take(40).collect();
+  }
+  let snippet = session.snippet.trim();
+  if !snippet.is_empty() {
+    return snippet.chars().take(24).collect();
+  }
+  session.id.chars().take(8).collect()
+}
+
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>) -> Settings {
   state.store.settings()

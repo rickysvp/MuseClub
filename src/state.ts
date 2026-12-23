@@ -1,10 +1,12 @@
-import type { Account, Message } from "./api";
+import type { Account, Message, ThreadView } from "./api";
 
 interface UiState {
   accounts: Account[];
   filter: string;
   selectedId: string | null;
   threadId: string | null;
+  threads: ThreadView[];
+  threadsError: string | null;
   messages: Message[];
   streamingText: string;
   sending: boolean;
@@ -16,6 +18,8 @@ export const state: UiState = {
   filter: "",
   selectedId: null,
   threadId: null,
+  threads: [],
+  threadsError: null,
   messages: [],
   streamingText: "",
   sending: false,

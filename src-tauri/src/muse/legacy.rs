@@ -1203,7 +1203,7 @@ enum MuseStreamEvent {
   },
 }
 
-struct MuseNoiseConn {
+pub(crate) struct MuseNoiseConn {
   ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
   transport: snow::StatelessTransportState,
   send_nonce: u64,
@@ -1535,7 +1535,7 @@ impl MuseNoiseConn {
     Ok((resp_status, resp_bytes))
   }
 
-  async fn unary_json(
+  pub(crate) async fn unary_json(
     &mut self,
     service: u64,
     verb: &str,
@@ -2394,7 +2394,7 @@ async fn upload_muse_attachments(
   Ok(items)
 }
 
-async fn connect_muse_noise(
+pub(crate) async fn connect_muse_noise(
   client: &reqwest::Client,
   account_uuid: &str,
   proxy_url: Option<&url::Url>,
@@ -6029,7 +6029,7 @@ pub async fn send_side_chat_stream_reply(
   ProtocolOutcome::FallbackWebView("Muse 旁聊会话重建失败".to_string())
 }
 
-async fn send_and_stream_reply_in_session(
+pub(crate) async fn send_and_stream_reply_in_session(
   account_uuid: &str,
   proxy_url: Option<&url::Url>,
   cookie_header: &str,

@@ -10,11 +10,24 @@ export interface Account {
   /** cookie 头的前 8 位 sha256（只用来区分账号，不可逆）。 */
   cookieFingerprint: string | null;
   authState: AuthState;
+  /** 用户手动暂停：暂停后不发送、不自动刷新状态。 */
+  paused: boolean;
   quotaUsed: number | null;
   quotaTotal: number | null;
   quotaResetAt: number | null;
   lastCheckedAt: number | null;
   createdAt: number;
+}
+
+/** 一条回复里的媒体（path 是本机缓存路径，用 convertFileSrc 渲染）。 */
+export interface MediaItem {
+  kind: string;
+  mime?: string;
+  name?: string;
+  sizeBytes?: number;
+  path?: string;
+  url?: string;
+  error?: string;
 }
 
 export interface Message {
@@ -23,7 +36,28 @@ export interface Message {
   threadId: string;
   role: "user" | "assistant" | "system";
   content: string;
+  /** 老消息没有媒体，是 null/undefined。 */
+  media?: MediaItem[] | null;
   createdAt: number;
+}
+
+/** 会话切换器里的一行（本地 thread 与上游 session 合并后的视图）。 */
+export interface ThreadView {
+  id: string;
+  title: string;
+  source: "local" | "upstream" | "both";
+  messageCount: number;
+  lastAt: number;
+  snippet: string;
+  isPrimary: boolean;
+  isThread: boolean;
+  pinned: boolean;
+  unread: number;
+}
+
+export interface ThreadListResult {
+  threads: ThreadView[];
+  upstreamError: string | null;
 }
 
 export interface Settings {
@@ -43,12 +77,15 @@ export interface ChatDone {
   turnId: string;
   accountId: string;
   text: string;
+  media: MediaItem[];
   error: string | null;
 }
 
 export interface AccountStatusEvent {
   accountId: string;
   authState: AuthState;
+  /** 用户手动暂停：暂停后不发送、不自动刷新状态。 */
+  paused: boolean;
   quotaUsed: number | null;
   quotaTotal: number | null;
   detail: string | null;
@@ -62,8 +99,13 @@ export const api = {
   loginCheck: (uuid: string) => invoke<string | null>("login_check", { uuid }),
   loginCancel: (uuid: string) => invoke<void>("login_cancel", { uuid }),
   accountRemove: (id: string) => invoke<void>("account_remove", { id }),
-  accountUpdate: (id: string, alias?: string, cookie?: string, proxyUrl?: string) =>
-    invoke<Account>("account_update", { id, alias, cookie, proxyUrl }),
+  /** 只传要改的字段；`proxyUrl` 传空串 = 清掉出口（改回直连）。 */
+  accountUpdate: (id: string, patch: { alias?: string; cookie?: string; proxyUrl?: string }) =>
+    invoke<Account>("account_update", { id, ...patch }),
+  accountPause: (id: string, paused: boolean) =>
+    invoke<Account>("account_pause", { id, paused }),
+  threadList: (accountId: string) =>
+    invoke<ThreadListResult>("thread_list", { accountId }),
   importCookies: (csv: string) => invoke<{ imported: number; skipped: number }>("import_cookies", { csv }),
   statusRefresh: (id: string) => invoke<AccountStatusEvent>("status_refresh", { id }),
   chatSend: (accountId: string, prompt: string, threadId: string | null) =>

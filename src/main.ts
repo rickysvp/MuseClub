@@ -1,5 +1,6 @@
 import "./styles.css";
-import { api, events, type Account, type AuthState } from "./api";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { api, events, type Account, type AuthState, type MediaItem } from "./api";
 import { notify, selectedAccount, state, subscribe, upsertAccount, visibleAccounts } from "./state";
 
 const $ = <T extends HTMLElement>(sel: string): T => {
@@ -30,6 +31,11 @@ const loginForm = $<HTMLFormElement>("#login-form");
 const loginStatusEl = $<HTMLParagraphElement>("#login-status");
 const loginErrorEl = $<HTMLParagraphElement>("#login-error");
 const loginGoBtn = $<HTMLButtonElement>("#btn-login-go");
+const threadSelectEl = $<HTMLSelectElement>("#thread-select");
+const editDialog = $<HTMLDialogElement>("#edit-dialog");
+const editForm = $<HTMLFormElement>("#edit-form");
+const editErrorEl = $<HTMLParagraphElement>("#edit-error");
+const editHintEl = $<HTMLParagraphElement>("#edit-hint");
 
 const AUTH_LABEL: Record<AuthState, string> = {
   ok: "在线",
@@ -37,6 +43,16 @@ const AUTH_LABEL: Record<AuthState, string> = {
   banned: "已停用",
   unknown: "未校验",
 };
+
+/** 出口展示：只显示 scheme + host，不动密码。 */
+function proxyLabel(proxyUrl: string): string {
+  try {
+    const url = new URL(proxyUrl);
+    return `${url.protocol.replace(":", "")}://${url.hostname}${url.port ? `:${url.port}` : ""}`;
+  } catch {
+    return "已配置";
+  }
+}
 
 function quotaText(account: Account): string {
   if (account.quotaTotal && account.quotaTotal > 0) {
@@ -66,14 +82,36 @@ function renderList(): void {
       name.textContent = account.alias;
       const sub = document.createElement("span");
       sub.className = "account-sub dim";
-      sub.textContent = account.proxyUrl
-        ? `额度 ${quotaText(account)}`
-        : "直连中 · 未配置出口";
+      const egress = account.proxyUrl ? `出口 ${proxyLabel(account.proxyUrl)}` : "直连 · 未配置出口";
+      sub.textContent = `${account.paused ? "已暂停 · " : ""}${egress} · 额度 ${quotaText(account)}`;
       sub.classList.toggle("warn-text", !account.proxyUrl);
-      li.title = `${account.alias}\ncookie ${account.cookieFingerprint ?? "—"}${
-        account.proxyUrl ? "" : "\n直连（未配置出口）"
-      }`;
+      li.title = [
+        account.alias,
+        `cookie ${account.cookieFingerprint ?? "—"}`,
+        egress,
+        account.paused ? "已暂停（不发消息、不自动刷状态）" : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       body.append(name, sub);
+
+      const edit = document.createElement("button");
+      edit.className = "ghost tiny";
+      edit.title = "编辑账号";
+      edit.textContent = "✎";
+      edit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openEditDialog(account);
+      });
+
+      const pause = document.createElement("button");
+      pause.className = "ghost tiny";
+      pause.title = account.paused ? "启用这个账号" : "暂停这个账号";
+      pause.textContent = account.paused ? "▶" : "⏸";
+      pause.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void togglePause(account);
+      });
 
       const del = document.createElement("button");
       del.className = "ghost tiny";
@@ -84,7 +122,7 @@ function renderList(): void {
         void removeAccount(account);
       });
 
-      li.append(dot, body, del);
+      li.append(dot, body, edit, pause, del);
       li.addEventListener("click", () => void selectAccount(account.id));
       return li;
     }),
@@ -112,24 +150,144 @@ function renderChat(): void {
     `cookie ${account.cookieFingerprint ?? "—"}`,
   ];
   metaEl.textContent = parts.join(" · ");
-  sendHintEl.textContent = account.proxyUrl
-    ? ""
-    : "直连中：请求从本机 IP 发出，没有出口保护";
+  if (!account.proxyUrl) {
+    sendHintEl.textContent = "直连中：请求从本机 IP 发出，未配置出口";
+  } else if (account.paused) {
+    sendHintEl.textContent = "账号已暂停，点左侧 ⏸ 旁边的 ▶ 启用";
+  }
   egressWarningEl.hidden = Boolean(account.proxyUrl);
-  sendBtn.disabled = state.sending;
-  messagesEl.replaceChildren(...state.messages.map((m) => messageNode(m.role, m.content)));
+  sendBtn.disabled = state.sending || account.paused;
+  renderThreads();
+  pinAfterMediaLoad = atBottom();
+  messagesEl.replaceChildren(
+    ...state.messages.map((m) => messageNode(m.role, m.content, m.media ?? undefined)),
+  );
   if (state.streamingText) messagesEl.append(messageNode("assistant", state.streamingText));
+  if (state.messages.length === 0 && !state.streamingText) {
+    // 空会话要说清「空」是为什么：换到上游会话时本机没有落过账，就是空的。
+    const blank = document.createElement("p");
+    blank.className = "dim small empty-chat";
+    blank.textContent =
+      state.threadId === null
+        ? "还没有消息，发一句试试。"
+        : "这个会话在本机还没有记录。这里只显示本机收发过的历史，上游原有的消息不会自动回填。";
+    messagesEl.append(blank);
+  }
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
-function messageNode(role: string, text: string): HTMLElement {
+function renderThreads(): void {
+  const current = state.threadId ?? "default";
+  const rows = state.threads;
+  const options: HTMLOptionElement[] = [];
+  if (!rows.some((t) => t.id === current)) {
+    // 当前 thread 不在列表里（刚新建、或上游刚掉）：兜一个本地项，别让下拉跳位。
+    const opt = document.createElement("option");
+    opt.value = current;
+    opt.textContent = current === "default" ? "默认会话" : "当前会话";
+    options.push(opt);
+  }
+  for (const t of rows) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    const badges = [
+      t.isPrimary ? "主" : "",
+      t.isThread ? "分支" : "",
+      t.pinned ? "置顶" : "",
+      t.source === "upstream" ? "上游" : "",
+      t.unread > 0 ? `${t.unread} 未读` : "",
+      t.messageCount > 0 ? `${t.messageCount} 条` : "",
+    ].filter(Boolean);
+    opt.textContent = `${t.title}${badges.length ? ` · ${badges.join("/")}` : ""}`;
+    opt.title = t.snippet || t.id;
+    options.push(opt);
+  }
+  threadSelectEl.replaceChildren(...options);
+  threadSelectEl.value = current;
+  threadSelectEl.disabled = state.accounts.length === 0;
+  if (state.threadsError) {
+    threadSelectEl.title = `上游会话列表拉取失败：${state.threadsError}`;
+  }
+}
+
+/** 图片/视频是异步撑高度的：加载完再把视图钉回底部，否则历史里的图会顶出可视区。 */
+let pinAfterMediaLoad = false;
+
+function atBottom(): boolean {
+  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 120;
+}
+
+function keepPinned(el: HTMLElement, event: string): void {
+  el.addEventListener(event, () => {
+    if (pinAfterMediaLoad) messagesEl.scrollTop = messagesEl.scrollHeight;
+  });
+}
+
+function messageNode(role: string, text: string, media?: MediaItem[]): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = `msg ${role}`;
   const body = document.createElement("div");
   body.className = "msg-body";
   body.textContent = text;
   wrap.append(body);
+  if (media && media.length > 0) {
+    const grid = document.createElement("div");
+    grid.className = "msg-media";
+    grid.append(...media.map((item) => mediaNode(item)));
+    wrap.append(grid);
+  }
   return wrap;
+}
+
+/** 媒体节点：本机缓存路径 → asset 协议 → <img>/<video>。 */
+function mediaNode(item: MediaItem): HTMLElement {
+  const box = document.createElement("div");
+  box.className = `media ${item.kind}`;
+  const src = item.path ? convertFileSrc(item.path) : null;
+  if (src && item.kind === "image") {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = item.name ?? "图片";
+    img.loading = "lazy";
+    const size = item.sizeBytes ? ` · ${Math.round(item.sizeBytes / 1024)} KB` : "";
+    img.title = `${item.name ?? "图片"}${size}`;
+    keepPinned(img, "load");
+    box.append(img);
+    return box;
+  }
+  if (src && item.kind === "video") {
+    const video = document.createElement("video");
+    video.src = src;
+    video.controls = true;
+    video.preload = "metadata";
+    keepPinned(video, "loadedmetadata");
+    box.append(video);
+    return box;
+  }
+  if (src && item.kind === "audio") {
+    const audio = document.createElement("audio");
+    audio.src = src;
+    audio.controls = true;
+    box.append(audio);
+    return box;
+  }
+  if (src) {
+    const link = document.createElement("a");
+    link.href = src;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.className = "media-file";
+    link.textContent = `附件：${item.name ?? item.kind}`;
+    box.append(link);
+    return box;
+  }
+  const fallback = document.createElement("span");
+  fallback.className = "media-fallback dim";
+  fallback.textContent = item.error
+    ? `媒体不可用：${item.error}`
+    : `媒体未缓存${item.name ? `：${item.name}` : ""}`;
+  box.append(fallback);
+  return box;
 }
 
 function appendDelta(delta: string): void {
@@ -159,6 +317,8 @@ async function loadAccounts(): Promise<void> {
 async function selectAccount(id: string): Promise<void> {
   state.selectedId = id;
   state.threadId = null;
+  state.threads = [];
+  state.threadsError = null;
   state.messages = [];
   state.streamingText = "";
   renderList();
@@ -169,6 +329,107 @@ async function selectAccount(id: string): Promise<void> {
     console.error("chat_history failed", err);
   }
   renderChat();
+  void loadThreads(id);
+}
+
+/** 会话列表：本地的立刻有，上游的（Noise 一元请求）慢一点，回来再刷一次。 */
+async function loadThreads(id: string): Promise<void> {
+  try {
+    const res = await api.threadList(id);
+    if (state.selectedId !== id) return;
+    state.threads = res.threads;
+    state.threadsError = res.upstreamError;
+  } catch (err) {
+    state.threadsError = String(err);
+  }
+  renderThreads();
+}
+
+async function selectThread(threadId: string): Promise<void> {
+  const account = selectedAccount();
+  if (!account || !threadId) return;
+  state.threadId = threadId === "default" ? null : threadId;
+  state.streamingText = "";
+  try {
+    state.messages = await api.chatHistory(account.id, state.threadId);
+  } catch (err) {
+    sendHintEl.textContent = String(err);
+    state.messages = [];
+  }
+  renderChat();
+}
+
+function newThread(): void {
+  const account = selectedAccount();
+  if (!account) return;
+  if (state.sending) {
+    sendHintEl.textContent = "等这一轮结束再开新会话";
+    return;
+  }
+  // `local-` 前缀 = 本地会话，不会把 id 当上游 session_id 发出去。
+  const id = `local-${crypto.randomUUID()}`;
+  state.threads = [
+    { id, title: "新会话", source: "local", messageCount: 0, lastAt: Date.now(), snippet: "", isPrimary: false, isThread: false, pinned: false, unread: 0 },
+    ...state.threads,
+  ];
+  state.threadId = id;
+  state.messages = [];
+  state.streamingText = "";
+  renderChat();
+  promptEl.focus();
+}
+
+let editingId: string | null = null;
+
+function openEditDialog(account: Account): void {
+  editingId = account.id;
+  $<HTMLHeadingElement>("#edit-title").textContent = `编辑账号 · ${account.alias}`;
+  $<HTMLInputElement>("#e-alias").value = account.alias;
+  $<HTMLInputElement>("#e-proxy").value = account.proxyUrl ?? "";
+  $<HTMLTextAreaElement>("#e-cookie").value = "";
+  editHintEl.textContent = `cookie 指纹 ${account.cookieFingerprint ?? "—"}；留空 = 不改 cookie。`;
+  editErrorEl.hidden = true;
+  editDialog.showModal();
+}
+
+async function saveEdit(): Promise<void> {
+  const account = state.accounts.find((a) => a.id === editingId);
+  if (!account) return;
+  const alias = $<HTMLInputElement>("#e-alias").value.trim();
+  const proxy = $<HTMLInputElement>("#e-proxy").value.trim();
+  const cookie = $<HTMLTextAreaElement>("#e-cookie").value.trim();
+  if (!alias) {
+    editErrorEl.hidden = false;
+    editErrorEl.textContent = "别名不能为空。";
+    return;
+  }
+  try {
+    const updated = await api.accountUpdate(account.id, {
+      alias,
+      // 空字符串是「清掉出口」的显式表达（后端落 NULL）。
+      proxyUrl: proxy,
+      ...(cookie ? { cookie } : {}),
+    });
+    upsertAccount(updated);
+    editingId = null;
+    editDialog.close();
+    sendHintEl.textContent = cookie
+      ? "已保存：cookie 已替换，网关凭证缓存已清，下一次发送会重新取"
+      : "已保存";
+    renderChat();
+  } catch (err) {
+    editErrorEl.hidden = false;
+    editErrorEl.textContent = String(err);
+  }
+}
+
+async function togglePause(account: Account): Promise<void> {
+  try {
+    const updated = await api.accountPause(account.id, !account.paused);
+    upsertAccount(updated);
+  } catch (err) {
+    sendHintEl.textContent = String(err);
+  }
 }
 
 async function removeAccount(account: Account): Promise<void> {
@@ -211,22 +472,29 @@ async function send(): Promise<void> {
 
 function wireEvents(): void {
   void events.onChatDelta(({ delta }) => appendDelta(delta));
-  void events.onChatDone(({ text, error }) => {
+  void events.onChatDone(({ text, media, error }) => {
     state.sending = false;
     state.turnId = null;
     state.streamingText = "";
-    if (text) {
+    if (text || (media && media.length > 0)) {
       state.messages.push({
         id: `done-${Date.now()}`,
         accountId: state.selectedId ?? "",
         threadId: state.threadId ?? "default",
         role: "assistant",
         content: text,
+        media: media ?? [],
         createdAt: Date.now(),
       });
     }
     if (error) sendHintEl.textContent = error;
     renderChat();
+    // 一轮结束：刷新会话列表（上游会更新 snippet / updated_at）与配额。
+    if (state.selectedId) {
+      const id = state.selectedId;
+      void loadThreads(id);
+      void refreshStatus(id);
+    }
   });
   void events.onAccountStatus((ev) => {
     const account = state.accounts.find((a) => a.id === ev.accountId);
@@ -275,6 +543,30 @@ function wireUi(): void {
         formErrorEl.textContent = String(err);
       }
     })();
+  });
+
+  threadSelectEl.addEventListener("change", () => {
+    const id = threadSelectEl.value;
+    // 空值 = 下拉里没有真正选中（占位项被清掉时会出现），不要拿它去查历史。
+    if (!id) {
+      renderThreads();
+      return;
+    }
+    void selectThread(id);
+  });
+
+  $<HTMLButtonElement>("#btn-thread-new").addEventListener("click", () => {
+    newThread();
+  });
+
+  $<HTMLButtonElement>("#btn-edit").addEventListener("click", () => {
+    const account = selectedAccount();
+    if (account) openEditDialog(account);
+  });
+
+  editForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    void saveEdit();
   });
 
   $<HTMLButtonElement>("#btn-status").addEventListener("click", () => {
@@ -383,8 +675,8 @@ async function refreshEgressMode(): Promise<void> {
   try {
     const s = await api.settingsGet();
     egressModeEl.textContent = s.allowDirect
-      ? "出口：直连可用（⚠ 未配置出口的账号会直连）"
-      : "出口：严格 fail-closed";
+      ? "出口：直连已放开（未配出口的账号走本机 IP）"
+      : "出口：严格 fail-closed（未配出口不能发）";
     egressModeEl.classList.toggle("warn-text", s.allowDirect);
   } catch {
     egressModeEl.textContent = "出口：未知";

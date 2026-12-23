@@ -10,8 +10,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use super::legacy::{self, MuseAccountStatus};
-use super::types::{ProtocolOutcome, ProtocolReply};
+use super::types::{GroupMediaAttachment, ProtocolOutcome, ProtocolReply};
 use crate::net::egress::EgressSpec;
+use crate::store::db::MediaItem;
 
 /// 同账号串行、不同账号并行的锁（对应旧实现的 `lock_muse_turn`）。
 pub fn account_turn_lock(account_id: &str) -> Arc<AsyncMutex<()>> {
@@ -86,15 +87,19 @@ impl AccountSession {
   }
 
   /// 发一条消息并流式回调。同账号内部串行。
+  ///
+  /// `session_id` 是上游 Muse 的会话 id：给了就发进那个会话（= 在 UI 上切到某个
+  /// 会话/分支里说话），不给就让上游用当前默认会话。
   pub async fn send(
     &self,
     prompt: &str,
+    session_id: Option<&str>,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
   ) -> ProtocolOutcome<ProtocolReply> {
     let lock = account_turn_lock(&self.account_id);
     let _guard = lock.lock_owned().await;
     eprintln!(
-      "[muse] send account={} cookie={} egress={}{}",
+      "[muse] send account={} cookie={} egress={}{} session={}",
       self.account_id,
       redact_secret(&self.cookie),
       self.egress_label,
@@ -102,15 +107,57 @@ impl AccountSession {
         "（直连，出口未配置）"
       } else {
         ""
-      }
+      },
+      session_id.unwrap_or("<default>")
     );
-    legacy::send_and_stream_reply(
+    legacy::send_and_stream_reply_in_session(
       &self.account_id,
       self.proxy_ref(),
       &self.cookie,
+      session_id,
       prompt,
       &[],
       progress_tx,
+      None,
+      None,
+    )
+    .await
+  }
+
+  /// 上游会话列表（Muse 的 session = UI 上的「会话/分支」）。
+  ///
+  /// 和发送共用同一把账号锁：一条账号同时只开一条 Noise 连接（否则网关会把其中一条
+  /// 踢掉，表现为「列表拉取失败 / 回复收不全」）。发送中不等待，直接告诉 UI 稍后再来。
+  pub async fn sessions(&self) -> Result<Vec<super::threads::SessionInfo>, String> {
+    let lock = account_turn_lock(&self.account_id);
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
+      .await
+      .map_err(|_| "账号正在这一轮对话里，等回复结束再刷新会话列表".to_string())?;
+    let result =
+      super::threads::fetch_sessions(&self.account_id, self.proxy_ref(), &self.cookie).await;
+    drop(guard);
+    match &result {
+      Ok(rows) => eprintln!("[muse-threads] 上游会话 {} 条", rows.len()),
+      Err(err) => eprintln!("[muse-threads] 拉取会话列表失败: {err}"),
+    }
+    result
+  }
+
+  /// 把回复里的媒体落到本机缓存（用同一条出口 + 同一份 cookie 去取）。
+  pub async fn persist_media(
+    &self,
+    data_dir: &std::path::Path,
+    media: &[GroupMediaAttachment],
+  ) -> Vec<MediaItem> {
+    if media.is_empty() {
+      return Vec::new();
+    }
+    crate::media::persist(
+      data_dir,
+      &self.account_id,
+      self.proxy_ref(),
+      &self.cookie,
+      media,
     )
     .await
   }

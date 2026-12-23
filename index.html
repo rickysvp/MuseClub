@@ -34,11 +34,16 @@
               <p id="chat-meta" class="dim">—</p>
             </div>
             <div class="chat-actions">
+              <select id="thread-select" class="thread-select" title="切换会话">
+                <option value="default">默认会话</option>
+              </select>
+              <button id="btn-thread-new" class="ghost" title="开一个本地新会话">＋会话</button>
+              <button id="btn-edit" class="ghost" title="编辑这个账号">编辑</button>
               <button id="btn-status" class="ghost">刷新状态</button>
             </div>
           </header>
           <p id="egress-warning" class="banner warn" hidden>
-            ⚠ 未配置出口，直连中：这个账号和「登录时那台机器」绑得最死，正式使用请给它配固定代理。
+            直连中：请求从本机 IP 直接发出，未配置出口。要隔离就给这个账号配固定代理（编辑 → 出口代理）。
           </p>
           <div id="messages" class="messages" aria-live="polite"></div>
           <form id="composer" class="composer">
@@ -58,6 +63,20 @@
           <label>出口代理（可留空）<input id="f-proxy" placeholder="socks5h://user:pass@host:port（留空 = 直连）" /></label>
           <p class="dim small">留空则直连并在界面上标警告；填了代理就不再走直连（fail-closed 不回退）。</p>
           <p id="form-error" class="error" hidden></p>
+          <menu>
+            <button value="cancel" class="ghost" formnovalidate>取消</button>
+            <button type="submit" value="ok" class="primary">保存</button>
+          </menu>
+        </form>
+      </dialog>
+      <dialog id="edit-dialog" class="dialog">
+        <form id="edit-form" method="dialog">
+          <h2 id="edit-title">编辑账号</h2>
+          <label>别名<input id="e-alias" required maxlength="40" /></label>
+          <label>出口代理<input id="e-proxy" placeholder="socks5h://user:pass@host:port（留空 = 直连）" /></label>
+          <label>Cookie<textarea id="e-cookie" rows="2" placeholder="留空 = 不改；粘贴新 Cookie 会替换旧的"></textarea></label>
+          <p id="edit-hint" class="dim small"></p>
+          <p id="edit-error" class="error" hidden></p>
           <menu>
             <button value="cancel" class="ghost" formnovalidate>取消</button>
             <button type="submit" value="ok" class="primary">保存</button>

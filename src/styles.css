@@ -438,3 +438,91 @@ button {
   margin: 4px 0 0;
   padding: 0;
 }
+
+/* ---- 媒体（图片/视频）在气泡里显示 ---- */
+.msg {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.msg.user {
+  align-items: flex-end;
+}
+
+.msg-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  max-width: min(680px, 78%);
+}
+
+.media img,
+.media video {
+  display: block;
+  max-width: 340px;
+  max-height: 340px;
+  border-radius: 0;
+  border: 1px solid var(--line);
+  background: #000;
+  cursor: zoom-in;
+}
+
+.media audio {
+  width: 320px;
+}
+
+.media-file {
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: 12px;
+}
+
+.media-fallback {
+  font-size: 12px;
+  border: 1px dashed var(--line);
+  padding: 6px 8px;
+}
+
+/* ---- 会话切换器 ---- */
+.thread-select {
+  min-width: 180px;
+  max-width: 300px;
+  padding: 5px 6px;
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 12px;
+  border-radius: 0;
+}
+
+.thread-select:hover {
+  border-color: var(--accent);
+}
+
+.chat-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.chat-actions button {
+  white-space: nowrap;
+}
+
+.dialog label textarea {
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 7px 9px;
+  font: inherit;
+  resize: vertical;
+}
+
+.empty-chat {
+  margin: 12px 2px;
+  line-height: 1.6;
+}

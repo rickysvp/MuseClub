@@ -7,6 +7,7 @@
 //! - `creds`      账号级网关凭证缓存
 //! - `session`    一个账号的运行时视图（出口 + cookie + 串行锁）
 //! - `login`      应用内登录：每账号一个 data store，从 profile 里读 cookie
+//! - `threads`    上游会话列表（/api/session/list）
 //! - `legacy`     从「叠号」移植的协议实现（Noise / 分片上传 / 事件流）
 //!
 //! `legacy` 是**移植资产**，不是可以随手重写的东西：Task 1 起按方案逐段裁剪，
@@ -18,6 +19,7 @@ pub mod http;
 pub mod legacy;
 pub mod login;
 pub mod session;
+pub mod threads;
 pub mod types;
 
 #[cfg(test)]

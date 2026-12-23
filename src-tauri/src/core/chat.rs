@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 
 use crate::core::registry::Registry;
 use crate::muse::types::ProtocolOutcome;
+use crate::store::db::MediaItem;
 use crate::store::Message as StoredMessage;
 use crate::store::Store;
 
@@ -29,7 +30,19 @@ pub struct ChatDone {
   pub turn_id: String,
   pub account_id: String,
   pub text: String,
+  /// 这一轮回复带的媒体（已经落盘，`path` 可以直接给 `convertFileSrc`）。
+  pub media: Vec<MediaItem>,
   pub error: Option<String>,
+}
+
+/// `default` 与本地新建的 `local-…` 都不带 session_id 发给上游。
+fn upstream_session_id(thread: &str) -> Option<String> {
+  let t = thread.trim();
+  if t.is_empty() || t == "default" || t.starts_with("local-") {
+    None
+  } else {
+    Some(t.to_string())
+  }
 }
 
 pub struct ChatService {
@@ -37,16 +50,19 @@ pub struct ChatService {
   registry: Arc<Registry>,
   turns: Arc<Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>>,
   gate: Arc<Semaphore>,
+  /// 媒体缓存的根（`<data_dir>/media/…`）。
+  data_dir: std::path::PathBuf,
 }
 
 impl ChatService {
-  pub fn new(store: Arc<Store>, registry: Arc<Registry>) -> Self {
+  pub fn new(store: Arc<Store>, registry: Arc<Registry>, data_dir: std::path::PathBuf) -> Self {
     let concurrency = store.settings().global_concurrency.max(1) as usize;
     Self {
       store,
       registry,
       turns: Arc::new(Mutex::new(HashMap::new())),
       gate: Arc::new(Semaphore::new(concurrency)),
+      data_dir,
     }
   }
 
@@ -109,27 +125,39 @@ impl ChatService {
     let store = Arc::clone(&self.store);
     let gate = Arc::clone(&self.gate);
     let turns = Arc::clone(&self.turns);
+    let data_dir = self.data_dir.clone();
     let account_for_task = account_id.clone();
     let turn_for_task = turn_id.clone();
+    // 上游 session id：`local-` 前缀的是「本地新建、上游还不知道」的会话，
+    // 不能当 session_id 发给上游；纯 uuid / default 才发。
+    let upstream_session = upstream_session_id(&thread);
 
     let handle = tauri::async_runtime::spawn(async move {
       let permit = gate.acquire().await;
-      let outcome = session.send(&prompt, Some(tx)).await;
+      let outcome = session
+        .send(&prompt, upstream_session.as_deref(), Some(tx))
+        .await;
       drop(permit);
 
-      let (text, error) = match outcome {
+      let (text, media, error) = match outcome {
         ProtocolOutcome::Ok(reply) => {
-          if let Err(err) =
-            store.append_message(&account_for_task, &thread, "assistant", &reply.text)
-          {
+          let media = session.persist_media(&data_dir, &reply.media).await;
+          if let Err(err) = store.append_message_with_media(
+            &account_for_task,
+            &thread,
+            "assistant",
+            &reply.text,
+            Some(&media),
+          ) {
             eprintln!("[chat] 落库回复失败: {err}");
           }
-          (reply.text, None)
+          (reply.text, media, None)
         }
-        ProtocolOutcome::NeedsAuth(msg) => (String::new(), Some(msg)),
-        ProtocolOutcome::FallbackWebView(msg) => (String::new(), Some(msg)),
+        ProtocolOutcome::NeedsAuth(msg) => (String::new(), Vec::new(), Some(msg)),
+        ProtocolOutcome::FallbackWebView(msg) => (String::new(), Vec::new(), Some(msg)),
         ProtocolOutcome::NeedsApproval { partial_text, .. } => (
           partial_text.clone(),
+          Vec::new(),
           Some("需要审批：Task 1 起接审批流".to_string()),
         ),
       };
@@ -140,6 +168,7 @@ impl ChatService {
           turn_id: turn_for_task.clone(),
           account_id: account_for_task.clone(),
           text,
+          media,
           error,
         },
       );
@@ -169,7 +198,27 @@ impl ChatService {
     }
   }
 
+  pub fn threads(&self, account_id: &str) -> Result<Vec<crate::store::db::ThreadRow>, String> {
+    self.store.list_threads(account_id)
+  }
+
   pub fn running_turns(&self) -> usize {
     self.turns.lock().map(|map| map.len()).unwrap_or(0)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::upstream_session_id;
+
+  #[test]
+  fn local_threads_are_not_sent_as_upstream_session() {
+    assert_eq!(upstream_session_id("default"), None);
+    assert_eq!(upstream_session_id(""), None);
+    assert_eq!(upstream_session_id("local-abc"), None);
+    assert_eq!(
+      upstream_session_id("67e0ad07-571f-4bd3-b865-84925dbe5904").as_deref(),
+      Some("67e0ad07-571f-4bd3-b865-84925dbe5904")
+    );
   }
 }

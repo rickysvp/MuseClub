@@ -96,7 +96,7 @@ device/state`，只看「有没有 cookie」会误建一个必然 401 的账号�
 ┌──────────── 单窗口 WebView（TS ≈ 930 行）────────────┐
 │ 左：账号列表（状态灯/额度）   右：聊天（流式追加）      │
 └──────────────────────┬───────────────────────────────┘
-                       │ 15 个 IPC 命令 + 3 个事件
+                       │ 17 个 IPC 命令 + 3 个事件
 ┌──────────────────────▼───────────────────────────────┐
 │ core                                                  │
 │  Registry   账号 CRUD + 状态刷新（出口解析在这里把关）  │
@@ -127,7 +127,7 @@ src-tauri/src/
   net/egress.rs          EgressAdapter 接口 + 占位实现 + SOCKS5h/CONNECT
   store/{db,crypto}.rs   3 张表、迁移、字段级加密
   core/{registry,scheduler,chat}.rs
-  commands.rs lib.rs     15 个命令、事件、窗口
+  commands.rs lib.rs     17 个命令、事件、窗口
 src-tauri/tests/fixtures/ 5 条线格式帧
 ```
 
@@ -141,10 +141,11 @@ src-tauri/tests/fixtures/ 5 条线格式帧
 2. **不做连接池**：按轮建连 + 同账号串行锁。握手占一轮对话 1~5%，池会引入
    状态机、空闲回收、代理切换失效三类 bug。只有实测建连 > 600ms 才引入。
 3. **单定时器**：一个 1s tick 驱动额度刷新/重连/超时，不是「每账号一个 timer」。
-4. **命令面 15 个**：`account_list / add / remove / update / import_cookies /
-   status_refresh / chat_send / chat_history / chat_cancel / settings_get /
-   settings_set / export` + `login_start / login_check / login_cancel`；
-   事件 3 个：`chat_delta / chat_done / account_status`。
+4. **命令面 17 个**：`account_list / add / remove / update / pause / import_cookies /
+   status_refresh / chat_send / chat_history / chat_cancel / thread_list /
+   settings_get / settings_set / export` + `login_start / login_check / login_cancel`；
+   事件 3 个：`chat_delta / chat_done（带 media） / account_status`。
+   debug 构建另有 `debug_note`（把前端一行字打到 stdout，release 没有）。
 5. **出口可空但显式**：`Account.proxy` 可以是 NULL = 直连，UI 上打黄条
    「未配置出口，直连中」，日志每次发送都标注「（直连，出口未配置）」。**配了代理但解析
    失败时仍 fail-closed，绝不静默回退直连**。是否允许直连的顺序：`MUSE_ALLOW_DIRECT`
@@ -157,6 +158,33 @@ src-tauri/tests/fixtures/ 5 条线格式帧
    `muse/endpoints.rs`，上游改版只改一个文件。
 
 ---
+
+8. **上游「会话 / 分支」是平铺的，没有父子字段**：`GET /api/session/list`（Noise 一元通道）
+   实测 200，每条 session 的字段全集是 `archived, can_send_actions, can_send_messages,
+   created_at_ms, is_primary, is_thread, pinned, session_id, snippet, status, title,
+   unread_count, updated_at_ms` —— **没有 `parent_session_id` / `forked_from`**。
+   所以 UI 只能展示「主 / 分支」徽标 + 平铺列表，`ThreadView.parentId` 永远为空
+   （代码里写死为 None 并注明不猜）。`/session/list` 去掉 `/api` 前缀同样 200。
+9. **本地 thread 与上游 session 是同一个 id 空间**：`thread_id` 就是上游 `session_id`；
+   本机新建的会话用 `local-<uuid>` 前缀，发送时**不带** `session_id`（见
+   `core/chat.rs::upstream_session_id` 的单测），避免把本地 id 当上游 id 发上去。
+
+---
+
+## dev 自检钩子（只 debug 构建，release 里不存在）
+
+| 环境变量 | 作用 |
+|---|---|
+| `MUSE_MEDIA_SELFTEST=<prompt>` | 启动 3s 后用第一个账号发一句，验证「回复→媒体落盘→气泡出图」 |
+| `MUSE_LOGIN_SELFTEST=1` | 走一遍登录窗流程 |
+| `MUSE_UI_OPEN_EDIT=1` | 打开「编辑账号」弹窗 |
+| `MUSE_UI_SAVE_EDIT=1` | 打开弹窗并提交（别名原样回写） |
+| `MUSE_UI_PAUSE=1` | 点一下暂停 / 启用 |
+| `MUSE_UI_THREAD=<session_id>` | 等会话下拉里出现这条后切过去 |
+| `MUSE_UI_DUMP=1` | 把下拉选项 / 选中值 / 消息条数打回 stdout（配合 `MUSE_UI_DELAY_MS`） |
+
+桌面坐标点击在这台机器上会误触别的窗口，所以自检一律「前端 eval 点自己的 DOM」，
+不做系统级点击。
 
 ## 与方案的偏差（都是有意为之，别默默改回去）
 
@@ -176,13 +204,17 @@ src-tauri/tests/fixtures/ 5 条线格式帧
 ```sql
 accounts(id, alias, cookie_enc BLOB, proxy_url, auth_state,
          quota_used, quota_total, quota_reset_at, last_checked_at, created_at)
-messages(id, account_id, thread_id, role, content, created_at)   -- idx_msg(account_id, thread_id, created_at)
+messages(id, account_id, thread_id, role, content, created_at, media TEXT)  -- idx_msg(account_id, thread_id, created_at)
 settings(key, value)
-PRAGMA journal_mode=WAL; synchronous=NORMAL; user_version=1
+PRAGMA journal_mode=WAL; synchronous=NORMAL; user_version=2
 ```
 
 - cookie 只以密文 BLOB 落库；测试断言密文里搜不到明文标记。
-- 迁移用 `user_version` + 每版本一个小函数，不做整行 JSON blob。
+- 迁移用 `user_version` + 每版本一个小函数，不做整行 JSON blob；v1→v2 只做
+  `ALTER TABLE … ADD COLUMN`（`messages.media` / `accounts.paused`），幂等，老行读出来是 NULL。
+- `media` 列存 `[{kind,mime,name,sizeBytes,path,url,error}]`；文件本体在
+  `data_dir/media/<account_id>/<sha256前16>.<ext>`，前端用 asset 协议
+  （`convertFileSrc`）读，`tauri.conf.json` 的 `assetProtocol.scope` 只放开 `$APPDATA/media/**`。
 
 ---
 

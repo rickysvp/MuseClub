@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::FieldCipher;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,11 +25,37 @@ pub struct Account {
   #[serde(default)]
   pub cookie_fingerprint: Option<String>,
   pub auth_state: String,
+  /// 用户在界面上手动暂停了这个账号（暂停后不发送、不自动刷新状态）。
+  #[serde(default)]
+  pub paused: bool,
   pub quota_used: Option<i64>,
   pub quota_total: Option<i64>,
   pub quota_reset_at: Option<i64>,
   pub last_checked_at: Option<i64>,
   pub created_at: i64,
+}
+
+/// 一条回复里的媒体（图片/视频/文件）。
+///
+/// `path` 是本机落盘缓存后的绝对路径（前端用 `convertFileSrc` 渲染）；
+/// `url` 是上游原始地址，只在落盘失败时作为回退（前端不会直接加载它，
+/// 因为那需要 cookie，且会把本机 IP 暴露给 CDN）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+  pub kind: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub mime: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub name: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub size_bytes: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub path: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub url: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +66,20 @@ pub struct Message {
   pub thread_id: String,
   pub role: String,
   pub content: String,
+  /// 老库/老行是 NULL，读出来就是 None。
+  #[serde(default)]
+  pub media: Option<Vec<MediaItem>>,
   pub created_at: i64,
+}
+
+/// 一个本地 thread 的概况（会话切换器用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRow {
+  pub thread_id: String,
+  pub message_count: i64,
+  pub last_at: i64,
+  pub preview: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,7 +175,7 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, alias, proxy_url, auth_state, quota_used, quota_total, quota_reset_at, \
+        "SELECT id, alias, proxy_url, auth_state, paused, quota_used, quota_total, quota_reset_at, \
          last_checked_at, created_at, cookie_enc FROM accounts ORDER BY created_at ASC",
       )
       .map_err(map_err)?;
@@ -148,13 +187,14 @@ impl Store {
           proxy_url: row.get(2)?,
           cookie_fingerprint: None,
           auth_state: row.get(3)?,
-          quota_used: row.get(4)?,
-          quota_total: row.get(5)?,
-          quota_reset_at: row.get(6)?,
-          last_checked_at: row.get(7)?,
-          created_at: row.get(8)?,
+          paused: row.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+          quota_used: row.get(5)?,
+          quota_total: row.get(6)?,
+          quota_reset_at: row.get(7)?,
+          last_checked_at: row.get(8)?,
+          created_at: row.get(9)?,
         };
-        let blob: Option<Vec<u8>> = row.get(9)?;
+        let blob: Option<Vec<u8>> = row.get(10)?;
         Ok((account, blob))
       })
       .map_err(map_err)?;
@@ -322,30 +362,89 @@ impl Store {
     role: &str,
     content: &str,
   ) -> Result<Message, String> {
+    self.append_message_with_media(account_id, thread_id, role, content, None)
+  }
+
+  pub fn append_message_with_media(
+    &self,
+    account_id: &str,
+    thread_id: &str,
+    role: &str,
+    content: &str,
+    media: Option<&[MediaItem]>,
+  ) -> Result<Message, String> {
+    let media_json = match media {
+      Some(items) if !items.is_empty() => Some(serde_json::to_string(items).map_err(map_err)?),
+      _ => None,
+    };
     let msg = Message {
       id: uuid::Uuid::new_v4().to_string(),
       account_id: account_id.to_string(),
       thread_id: thread_id.to_string(),
       role: role.to_string(),
       content: content.to_string(),
+      media: media
+        .filter(|items| !items.is_empty())
+        .map(|items| items.to_vec()),
       created_at: now_ms(),
     };
     let conn = self.lock();
     conn
       .execute(
-        "INSERT INTO messages (id, account_id, thread_id, role, content, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO messages (id, account_id, thread_id, role, content, media, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
           msg.id,
           msg.account_id,
           msg.thread_id,
           msg.role,
           msg.content,
+          media_json,
           msg.created_at
         ],
       )
       .map_err(map_err)?;
     Ok(msg)
+  }
+
+  /// 本地有哪些 thread（会话切换器的左半边）。纯 SQL，不联网。
+  pub fn list_threads(&self, account_id: &str) -> Result<Vec<ThreadRow>, String> {
+    let conn = self.lock();
+    let mut stmt = conn
+      .prepare(
+        "SELECT thread_id, COUNT(*), MAX(created_at), \
+           COALESCE((SELECT SUBSTR(m2.content, 1, 80) FROM messages m2 \
+             WHERE m2.account_id = m.account_id AND m2.thread_id = m.thread_id \
+             ORDER BY m2.created_at ASC LIMIT 1), '') \
+         FROM messages m WHERE account_id = ?1 GROUP BY thread_id ORDER BY MAX(created_at) DESC",
+      )
+      .map_err(map_err)?;
+    let rows = stmt
+      .query_map([account_id], |row| {
+        Ok(ThreadRow {
+          thread_id: row.get(0)?,
+          message_count: row.get(1)?,
+          last_at: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+          preview: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        })
+      })
+      .map_err(map_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+  }
+
+  pub fn set_paused(&self, id: &str, paused: bool) -> Result<Account, String> {
+    {
+      let conn = self.lock();
+      conn
+        .execute(
+          "UPDATE accounts SET paused = ?2 WHERE id = ?1",
+          params![id, i64::from(paused)],
+        )
+        .map_err(map_err)?;
+    }
+    self
+      .get_account(id)?
+      .ok_or_else(|| format!("账号 {id} 不存在"))
   }
 
   pub fn list_messages(
@@ -357,18 +456,21 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, account_id, thread_id, role, content, created_at FROM messages \
+        "SELECT id, account_id, thread_id, role, content, created_at, media FROM messages \
          WHERE account_id = ?1 AND thread_id = ?2 ORDER BY created_at ASC LIMIT ?3",
       )
       .map_err(map_err)?;
     let rows = stmt
       .query_map(params![account_id, thread_id, limit as i64], |row| {
+        let media: Option<String> = row.get(6)?;
         Ok(Message {
           id: row.get(0)?,
           account_id: row.get(1)?,
           thread_id: row.get(2)?,
           role: row.get(3)?,
           content: row.get(4)?,
+          // 老行 media 是 NULL；解析失败也不能让整条历史读不出来。
+          media: media.and_then(|raw| serde_json::from_str::<Vec<MediaItem>>(&raw).ok()),
           created_at: row.get(5)?,
         })
       })
@@ -520,8 +622,36 @@ fn migrate(conn: &Connection) -> Result<(), String> {
       )
       .map_err(map_err)?;
   }
+  if version < 2 {
+    // v2：消息带媒体（JSON），账号可暂停。老库就地 ALTER，数据不动。
+    add_column_if_missing(conn, "messages", "media", "TEXT")?;
+    add_column_if_missing(conn, "accounts", "paused", "INTEGER NOT NULL DEFAULT 0")?;
+  }
   conn
     .pragma_update(None, "user_version", SCHEMA_VERSION)
+    .map_err(map_err)
+}
+
+/// `ALTER TABLE … ADD COLUMN` 不是幂等的，先问一下表上有没有这一列。
+fn add_column_if_missing(
+  conn: &Connection,
+  table: &str,
+  column: &str,
+  decl: &str,
+) -> Result<(), String> {
+  let mut stmt = conn
+    .prepare(&format!("PRAGMA table_info({table})"))
+    .map_err(map_err)?;
+  let exists = stmt
+    .query_map([], |row| row.get::<_, String>(1))
+    .map_err(map_err)?
+    .flatten()
+    .any(|name| name == column);
+  if exists {
+    return Ok(());
+  }
+  conn
+    .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
     .map_err(map_err)
 }
 
