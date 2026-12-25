@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<!-- design-intent: single-family (macOS 原生字体是产品语言，不换家族), flat-depth 已用三层有色影 + 材质分层补足 -->
+<head>
+<meta charset="utf-8" />
+<title>Muse Club v7</title>
+<style>
+  :root{
+    --page:#0e1110; --bg:#151917; --panel-2:#1c211e;
+    --line:rgba(255,255,255,.07); --line-2:rgba(255,255,255,.11);
+    --ink-1:#edf1ea; --ink-2:#b3bcb2; --ink-3:#87928a;
+    --accent:#c6f24e; --accent-text:#c6f24e; --on-accent:#0f1409;
+    --accent-soft:rgba(198,242,78,.13); --glow:rgba(198,242,78,.30);
+    --up:#3fcb86;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+    --r-shell:12px; --r-card:10px; --r-ctl:7px;
+    --shadow-card:0 1px 2px rgba(6,10,6,.28), 0 10px 24px -10px rgba(6,10,6,.42), 0 30px 60px -30px rgba(6,10,6,.5);
+    --shadow-win:0 50px 120px -30px rgba(0,0,0,.8), 0 8px 24px -8px rgba(0,0,0,.5);
+  }
+  [data-theme="light"]{
+    --page:#eef0e9; --bg:#fbfcf7; --panel-2:#eff1e9;
+    --line:rgba(22,32,18,.09); --line-2:rgba(22,32,18,.14);
+    --ink-1:#14180f; --ink-2:#454c3f; --ink-3:#6d7566;
+    --accent:#b6e817; --accent-text:#5d7c07; --on-accent:#151a08;
+    --accent-soft:rgba(120,160,20,.14);
+    --shadow-card:0 1px 2px rgba(30,40,20,.06), 0 10px 24px -12px rgba(30,40,20,.14), 0 30px 60px -34px rgba(30,40,20,.18);
+    --shadow-win:0 50px 120px -40px rgba(30,40,20,.35), 0 8px 24px -12px rgba(30,40,20,.18);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{height:100vh;display:flex;align-items:center;justify-content:center;background:#1b1f1d;font-family:var(--font);color:var(--ink-1);-webkit-font-smoothing:antialiased}
+  .num{font-variant-numeric:tabular-nums}
+
+  .win{
+    width:1180px;height:780px;border-radius:var(--r-shell);overflow:hidden;position:relative;
+    display:grid;grid-template-columns:232px 268px 1fr;grid-template-rows:52px 1fr;
+    background:var(--page);box-shadow:var(--shadow-win);
+    border:1px solid var(--line);
+  }
+  .win::after{content:"";position:absolute;inset:0;border-radius:var(--r-shell);pointer-events:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}
+
+  /* ── 顶栏：全宽统一条 ── */
+  .bar{
+    grid-column:1/4;display:flex;align-items:center;gap:14px;padding:0 14px 0 16px;
+    border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,0) 92%);
+  }
+  [data-theme="light"] .bar{background:linear-gradient(180deg,rgba(255,255,255,.7),rgba(255,255,255,0) 92%)}
+  .lights{display:flex;gap:8px;margin-right:6px}
+  .lights i{width:11px;height:11px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.18)}
+  .lights i:nth-child(1){background:#f0605a}.lights i:nth-child(2){background:#f0bd4f}.lights i:nth-child(3){background:#66c76a}
+  .brand{display:flex;align-items:center;gap:9px}
+  .mark{width:22px;height:22px;border-radius:6px;background:linear-gradient(155deg,#e6ff9c,#a9e015);display:flex;align-items:center;justify-content:center;box-shadow:0 1px 2px rgba(0,0,0,.3), inset 0 1px 0 rgba(255,255,255,.45)}
+  .mark b{font-size:13px;line-height:1;color:#12160a;font-weight:800;letter-spacing:-.03em;transform:translateY(-.5px)}
+  .word{font-size:11px;font-weight:700;letter-spacing:.15em;color:var(--ink-1)}
+  .word span{color:var(--ink-3);font-weight:600;letter-spacing:.15em}
+  .bar .sp{flex:1}
+  .pill{display:flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid var(--line-2);border-radius:999px;font-size:10px;color:var(--ink-3)}
+  .pill i{width:4px;height:4px;border-radius:50%;background:var(--up);box-shadow:0 0 0 3px rgba(63,203,134,.14)}
+  .icbtn{width:26px;height:26px;border-radius:var(--r-ctl);display:flex;align-items:center;justify-content:center;color:var(--ink-3)}
+  .icbtn:hover{background:var(--panel-2);color:var(--ink-1)}
+  .ic{width:15px;height:15px;display:block}
+
+  /* ── 侧栏 ── */
+  .side{
+    border-right:1px solid var(--line);padding:12px 10px 0;display:flex;flex-direction:column;min-height:0;
+    background:linear-gradient(180deg,rgba(255,255,255,.022),rgba(255,255,255,0) 40%),var(--bg);
+  }
+  [data-theme="light"] .side{background:var(--panel-2)}
+  .cap{display:flex;align-items:center;gap:6px;padding:2px 6px 8px;font-size:9.5px;letter-spacing:.13em;color:var(--ink-3);font-weight:600}
+  .cap em{margin-left:auto;font-style:normal;font-family:var(--mono);letter-spacing:0;color:var(--ink-3);opacity:.8}
+
+  .acct{
+    border:1px solid var(--line);border-radius:var(--r-card);padding:9px 10px 10px;
+    background:linear-gradient(170deg,rgba(255,255,255,.045),rgba(255,255,255,.008));position:relative;
+  }
+  [data-theme="light"] .acct{background:linear-gradient(170deg,#fff,#f9faf3)}
+  .acct.on{border-color:rgba(198,242,78,.26);box-shadow:0 0 0 1px rgba(198,242,78,.10), 0 8px 20px -14px rgba(198,242,78,.5)}
+  [data-theme="light"] .acct.on{border-color:rgba(120,160,20,.35);box-shadow:0 0 0 1px rgba(120,160,20,.08)}
+  .acct .r1{display:flex;align-items:center;gap:6px}
+  .acct .nm{font-size:13px;font-weight:600;letter-spacing:-.01em}
+  .acct .dot{width:5px;height:5px;border-radius:50%;background:var(--up);box-shadow:0 0 0 3px rgba(63,203,134,.15)}
+  .acct .quota{margin-left:auto;font-family:var(--mono);font-size:14px;font-weight:500;letter-spacing:-.03em;color:var(--ink-1)}
+  .acct .quota em{font-style:normal;font-size:9px;color:var(--ink-3);margin-left:2px;letter-spacing:0}
+  .acct .meter{height:3px;border-radius:2px;background:var(--line-2);margin:9px 0 8px;overflow:hidden}
+  .acct .meter i{display:block;height:3px;width:5%;border-radius:2px;background:linear-gradient(90deg,#a9e015,var(--accent));box-shadow:0 0 8px var(--glow)}
+  .acct .r2{display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:9.5px;color:var(--ink-3);letter-spacing:-.01em}
+  .acct .r2 .tag{color:var(--ink-2)}
+  .acct .r2 .ed{margin-left:auto;font-family:var(--font);font-size:9.5px;color:var(--ink-3);text-decoration:none}
+  .acct .r3{margin-top:4px;display:flex;gap:6px;font-size:9.5px;color:var(--ink-3)}
+  .acct .r3 b{font-weight:400;color:var(--ink-2)}
+
+  .stats{margin-top:12px;padding:2px 6px}
+  .stats div{display:flex;align-items:baseline;height:23px;font-size:10px;color:var(--ink-3)}
+  .stats b{margin-left:auto;font-weight:400;font-size:10.5px;color:var(--ink-2);font-family:var(--mono);letter-spacing:-.01em}
+  .stats b:not(.num){font-family:var(--font)}
+  .spacer{flex:1}
+  .nav{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:var(--r-ctl);font-size:11.5px;color:var(--ink-2);text-decoration:none}
+  .nav:hover{background:var(--panel-2);color:var(--ink-1)}
+  .nav .kbd{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--ink-3)}
+  .nav.add{height:34px;color:var(--accent-text)}
+  .nav.add .ic{color:var(--accent-text)}
+  .foot{border-top:1px solid var(--line);padding:6px 0 8px;margin:0 -10px;padding-left:10px;padding-right:10px}
+
+  /* ── 会话列 ── */
+  .list{border-right:1px solid var(--line);background:var(--page);display:flex;flex-direction:column;min-height:0}
+  .searchwrap{padding:10px 10px 8px}
+  .search{display:flex;align-items:center;gap:7px;height:30px;padding:0 8px;border-radius:var(--r-ctl);background:var(--panel-2);border:1px solid transparent;color:var(--ink-3)}
+  .search:focus-within{border-color:rgba(198,242,78,.4);background:transparent}
+  .search .ph{font-size:11.5px}
+  .search .kbd{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--ink-3);border:1px solid var(--line-2);border-radius:3px;padding:1px 3px}
+  .threads{padding:0 8px 8px;overflow:hidden}
+  .th{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:var(--r-ctl);font-size:12.5px;color:var(--ink-2);position:relative}
+  .th .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .th .badge{margin-left:auto;font-family:var(--mono);font-size:9px;padding:1px 4px;border-radius:3px;border:1px solid var(--line-2);color:var(--ink-3)}
+  .th .unread{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--on-accent);background:var(--accent);border-radius:3px;padding:1px 4px;font-weight:600}
+  .th.on{background:var(--accent-soft);color:var(--ink-1);font-weight:600}
+  .th.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
+  .th.branch{padding-left:20px;color:var(--ink-3);font-size:12px}
+  .th.branch::after{content:"";position:absolute;left:9px;top:0;bottom:0;width:1px;background:var(--line-2)}
+
+  /* ── 主区 ── */
+  .main{display:flex;flex-direction:column;min-height:0;background:var(--page)}
+  .thead{height:52px;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 14px 0 20px;border-bottom:1px solid var(--line)}
+  .thead h1{font-size:14.5px;font-weight:600;letter-spacing:-.01em}
+  .thead .meta{font-family:var(--mono);font-size:10px;color:var(--ink-3)}
+  .thead .sp{flex:1}
+  .group{display:flex;align-items:center;gap:1px;background:var(--panel-2);border-radius:999px;padding:2px}
+  .group .icbtn{width:26px;height:24px;border-radius:999px;color:var(--ink-3)}
+  .group .icbtn:hover{background:rgba(255,255,255,.07);color:var(--ink-1)}
+  [data-theme="light"] .group .icbtn:hover{background:#fff}
+
+  .stream{flex:1;min-height:0;overflow:hidden;display:flex;justify-content:center;padding:22px 24px 6px;position:relative}
+  .col{width:100%;max-width:672px;display:flex;flex-direction:column;justify-content:flex-end;gap:20px}
+  .day{display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:9px;letter-spacing:.14em;color:var(--ink-3);text-transform:uppercase;margin-bottom:2px}
+  .day::before,.day::after{content:"";flex:1;height:1px;background:var(--line)}
+
+  .turn.me{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+  .bub{max-width:420px;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:10px 13px;font-size:13px;line-height:1.62;color:var(--ink-1)}
+  .tm{font-family:var(--mono);font-size:9.5px;color:var(--ink-3)}
+
+  .turn.ai{display:flex;flex-direction:column;gap:7px}
+  .who{display:flex;align-items:center;gap:7px}
+  .who .sq{width:4px;height:4px;background:var(--accent);border-radius:1px;box-shadow:0 0 6px var(--glow)}
+  .who .nm{font-size:9.5px;font-weight:700;letter-spacing:.13em;color:var(--ink-2);text-transform:uppercase}
+  .who .tm{letter-spacing:0}
+  .txt{font-size:13.5px;line-height:1.68;color:var(--ink-1);max-width:64ch}
+  .imgcard{width:300px;border-radius:8px;overflow:hidden;border:1px solid var(--line);box-shadow:var(--shadow-card);margin-top:2px}
+  .imgcard img{display:block;width:100%;height:auto}
+  .imgcap{font-family:var(--mono);font-size:9px;color:var(--ink-3);margin-top:7px;letter-spacing:.01em}
+
+  /* ── 输入区 ── */
+  .composer{flex:0 0 auto;padding:4px 24px 20px;display:flex;justify-content:center}
+  .cbox{width:100%;max-width:672px;border:1px solid var(--line-2);border-radius:var(--r-card);background:var(--bg);box-shadow:var(--shadow-card)}
+  .cbox textarea{display:block;width:100%;height:46px;resize:none;border:0;outline:none;background:transparent;padding:13px 14px 0;font-family:var(--font);font-size:13px;line-height:1.5;color:var(--ink-1)}
+  .cbox textarea::placeholder{color:var(--ink-3)}
+  .cbot{display:flex;align-items:center;gap:8px;padding:4px 8px 6px 10px}
+  .cbot .hint{font-family:var(--mono);font-size:9px;color:var(--ink-3);letter-spacing:.02em}
+  .cbot .hint b{font-weight:400;color:var(--ink-2)}
+  .cbot .sp{flex:1}
+  .send{width:26px;height:26px;border-radius:var(--r-ctl);background:linear-gradient(170deg,#d8ff72,#b0e51a);color:var(--on-accent);display:flex;align-items:center;justify-content:center;box-shadow:0 1px 2px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.4)}
+  .send .ic{width:13px;height:13px}
+</style>
+</head>
+<body>
+<div class="win">
+
+  <div class="bar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="brand">
+      <div class="mark"><b>m</b></div>
+      <div class="word">MUSE<span>&nbsp;CLUB</span></div>
+    </div>
+    <div class="sp"></div>
+    <div class="pill"><i></i>直连 · 14.187.39.57</div>
+    <div class="icbtn" title="设置"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Z"/></svg></div>
+  </div>
+
+  <aside class="side">
+    <div class="cap">账号 <em>01</em></div>
+
+    <div class="acct on">
+      <div class="r1">
+        <div class="nm">Muse</div>
+        <i class="dot"></i>
+        <div class="quota num">5<em>%</em></div>
+      </div>
+      <div class="meter"><i></i></div>
+      <div class="r2"><span class="tag">直连</span><span>14.187.39.57</span><a class="ed" href="#">编辑</a></div>
+      <div class="r3"><span>免费版</span><span>·</span><b>12/29 重置</b></div>
+    </div>
+
+    <div class="stats">
+      <div><span>会话</span><b class="num">3</b></div>
+      <div><span>待审批</span><b class="num">0</b></div>
+      <div><span>上次同步</span><b>2 分钟前</b></div>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="foot">
+      <a class="nav add" href="#">
+        <svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg>
+        登录账号
+      </a>
+      <a class="nav" href="#">
+        <svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg>
+        同步会话<span class="kbd">⌘R</span>
+      </a>
+      <a class="nav" href="#">
+        <svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Z"/></svg>
+        设置<span class="kbd">⌘,</span>
+      </a>
+    </div>
+  </aside>
+
+  <section class="list">
+    <div class="searchwrap">
+      <div class="search">
+        <svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></svg>
+        <div class="ph">搜索会话</div>
+        <div class="kbd">⌘F</div>
+      </div>
+    </div>
+    <div class="threads">
+      <div class="th on"><div class="t">默认会话</div><div class="badge num">20</div></div>
+      <div class="th"><div class="t">Register an email at muse.ai</div><div class="badge num">主</div><div class="unread num">2</div></div>
+      <div class="th branch"><div class="t">提供邮箱联系方式</div><div class="badge num">分支</div><div class="unread num">1</div></div>
+    </div>
+  </section>
+
+  <section class="main">
+    <div class="thead">
+      <h1>默认会话</h1>
+      <div class="meta num">20 条</div>
+      <div class="sp"></div>
+      <div class="group">
+        <div class="icbtn" title="重命名"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></svg></div>
+        <div class="icbtn" title="暂停"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"/></svg></div>
+        <div class="icbtn" title="刷新"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg></div>
+        <div class="icbtn" title="导出"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg></div>
+      </div>
+    </div>
+
+    <div class="stream">
+      <div class="col">
+        <div class="day"><span>今天 · 12月24日</span></div>
+
+        <div class="turn me">
+          <div class="bub">用一张图回答我：画一只戴墨镜的柴犬，卡通风格。直接出图，不要解释。</div>
+          <div class="tm">00:52</div>
+        </div>
+
+        <div class="turn ai">
+          <div class="who"><i class="sq"></i><span class="nm">Muse</span><span class="tm">00:53</span></div>
+          <div class="txt">在这，刚才那张可能没显示出来，我转成 JPG 重新发。</div>
+          <div class="imgcard"><img src="file:///Users/ricky/Library/Application%20Support/com.rickylau.musemanager/media/c3e92cb7-6261-4549-ab93-798b4aea1034/9f4224f8c845e5cf.jpg" alt="柴犬"></div>
+          <div class="imgcap">shiba-sunglasses.jpg · 659 KB · 1600×1600</div>
+        </div>
+
+        <div class="turn ai">
+          <div class="who"><i class="sq"></i><span class="nm">Muse</span><span class="tm">00:54</span></div>
+          <div class="txt">要视频的话可以走 workspace 的 media 任务，出片大概两三分钟。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="cbox">
+        <textarea placeholder="问点什么…"></textarea>
+        <div class="cbot">
+          <div class="icbtn" style="width:24px;height:24px"><svg class="ic" style="width:14px;height:14px" viewBox="0 0 256 256" fill="currentColor"><path d="M209.66,122.34a8,8,0,0,1,0,11.32l-82.05,82a56,56,0,0,1-79.2-79.21L147.67,35.73a40,40,0,1,1,56.61,56.55L105,193A24,24,0,1,1,71,159L154.3,74.38A8,8,0,1,1,165.7,85.6L82.39,170.31a8,8,0,1,0,11.27,11.36L192.93,81A24,24,0,1,0,159,47L59.76,147.68a40,40,0,1,0,56.53,56.62l82.06-82A8,8,0,0,1,209.66,122.34Z"/></svg></div>
+          <div class="hint"><b>⏎</b> 发送 · <b>⇧⏎</b> 换行</div>
+          <div class="sp"></div>
+          <div class="send"><svg class="ic" viewBox="0 0 256 256" fill="currentColor"><path d="M208,56V128a8,8,0,0,1-16,0V73.66L66.34,199.31a8,8,0,0,1-11.31-11.31L180.69,62.34H128a8,8,0,0,1,0-16h72A8,8,0,0,1,208,56Z" transform="rotate(-45 128 128)"/></svg></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

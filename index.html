@@ -4,118 +4,203 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <title>Muse Manager</title>
+    <title>Muse Club</title>
   </head>
   <body>
-    <div id="app">
-      <!-- ── 232 账号栏 ─────────────────────────────────────── -->
-      <aside id="sidebar">
-        <div class="titlebar" data-tauri-drag-region>
-          <div class="brand" data-tauri-drag-region>
-            <span class="brand-mark">MUSE</span>
-            <span class="brand-sub">MANAGER</span>
-          </div>
+    <div id="app" class="win">
+      <!-- ── 52px 全宽顶栏：红绿灯由系统画在 Overlay 标题栏里，这里把左侧让出来 ── -->
+      <div class="bar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <div class="mark"><b>m</b></div>
+          <div class="word">MUSE<span>&nbsp;CLUB</span></div>
+        </div>
+        <div class="sp"></div>
+        <div class="pill" id="egress-pill" title="">
+          <i></i><span id="egress-pill-text">直连 · —</span>
+        </div>
+        <button class="icbtn" id="btn-settings" type="button" title="设置（⌘,）">
+          <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+            <path
+              d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Z"
+            />
+          </svg>
+        </button>
+      </div>
+
+      <!-- ── 232 账号栏 ──────────────────────────────────────────── -->
+      <aside class="side">
+        <div class="cap">账号 <em class="num" id="account-count">00</em></div>
+
+        <div id="account-list" class="acct-list" role="listbox" aria-label="账号列表"></div>
+
+        <div id="no-account" class="side-empty" hidden>
+          <p class="side-empty-t">还没有账号</p>
+          <p class="side-empty-c">登录一个 Muse 账号后，会话、图片和视频都会留在本机。</p>
+          <button id="btn-login-empty" class="primary-btn small" type="button">登录 Muse 账号</button>
         </div>
 
-        <div class="side-section">
-          <div class="side-label">账号</div>
-          <ul id="account-list" class="account-list" role="listbox" aria-label="账号"></ul>
+        <div class="stats" id="stats">
+          <div><span>会话</span><b class="num" id="stat-threads">—</b></div>
+          <div><span>待审批</span><b class="num" id="stat-approvals">—</b></div>
+          <div><span>上次同步</span><b id="stat-sync">—</b></div>
         </div>
 
-        <footer class="sidebar-foot">
-          <button id="btn-login" class="foot-btn" title="登录新账号（⌘⇧A）">
-            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M6.5 3H3.5v10h3M9 5.5 11.5 8 9 10.5M11.5 8H6.5" />
+        <div class="spacer"></div>
+
+        <div class="foot">
+          <a class="nav add" href="#" id="btn-login">
+            <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path
+                d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"
+              />
             </svg>
-            <span>登录新账号</span>
-          </button>
-          <button id="btn-settings" class="foot-btn" title="设置（⌘,）">
-            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.2" />
-              <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1" />
+            登录账号
+          </a>
+          <a class="nav" href="#" id="btn-sync">
+            <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path
+                d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"
+              />
             </svg>
-            <span>设置</span>
-          </button>
-        </footer>
+            同步会话<span class="kbd">⌘R</span>
+          </a>
+          <a class="nav" href="#" id="btn-settings-side">
+            <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path
+                d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Z"
+              />
+            </svg>
+            设置<span class="kbd">⌘,</span>
+          </a>
+        </div>
       </aside>
 
-      <!-- ── 260 会话栏 ─────────────────────────────────────── -->
-      <nav id="threads-pane" aria-label="会话">
-        <div class="threads-head">
+      <!-- ── 268 会话栏 ──────────────────────────────────────────── -->
+      <section class="list">
+        <div class="searchwrap">
           <label class="search" for="search">
-            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="7.2" cy="7.2" r="4.2" />
-              <path d="M10.4 10.4 13.5 13.5" />
+            <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path
+                d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"
+              />
             </svg>
             <input id="search" type="search" placeholder="搜索会话" autocomplete="off" spellcheck="false" />
+            <span class="kbd">⌘F</span>
           </label>
-          <button id="btn-thread-new" class="icon-btn" title="新建会话（⌘N）">
-            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>
-          </button>
         </div>
-        <ul id="thread-list" class="thread-list" role="listbox" aria-label="会话列表"></ul>
-      </nav>
+        <div id="thread-list" class="threads" role="listbox" aria-label="会话列表"></div>
+      </section>
 
-      <!-- ── 主区 ───────────────────────────────────────────── -->
-      <main id="pane">
-        <div id="empty" class="empty-state">
-          <p class="empty-title">还没有账号</p>
-          <p class="empty-copy">登录一个 Muse 账号后，这里的会话、图片和视频都会同步到本机。</p>
-          <button id="btn-login-empty" class="primary" title="登录 Muse 账号（⌘⇧A）">登录 Muse 账号</button>
+      <!-- ── 主栏 ───────────────────────────────────────────────── -->
+      <section class="main">
+        <div id="empty" class="empty-state" hidden>
+          <p class="empty-t">还没有账号</p>
+          <p class="empty-c">登录一个 Muse 账号后，这里的会话、图片和视频都会留在本机。</p>
+          <button id="btn-login-hero" class="primary-btn" type="button">登录 Muse 账号</button>
         </div>
 
-        <section id="chat-view" class="chat-view" hidden>
-          <header class="toolbar" data-tauri-drag-region>
-            <div class="toolbar-info">
-              <h1 id="chat-alias" class="toolbar-alias">—</h1>
-              <div id="toolbar-meta" class="toolbar-meta"></div>
+        <div id="chat-view" class="chat" hidden>
+          <div class="thead" data-tauri-drag-region>
+            <h1 id="chat-title">—</h1>
+            <div class="meta num" id="chat-sub"></div>
+            <div class="sp"></div>
+            <div class="group">
+              <button class="icbtn" id="btn-parent" type="button" hidden title="在主会话继续">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"
+                  />
+                </svg>
+              </button>
+              <button class="icbtn" id="btn-new-thread" type="button" hidden title="新建会话">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"
+                  />
+                </svg>
+              </button>
+              <button class="icbtn" id="btn-edit" type="button" title="编辑账号">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"
+                  />
+                </svg>
+              </button>
+              <button class="icbtn" id="btn-pause" type="button" title="暂停这个账号">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"
+                  />
+                </svg>
+              </button>
+              <button class="icbtn" id="btn-status" type="button" title="刷新状态与额度">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"
+                  />
+                </svg>
+              </button>
+              <button class="icbtn" id="btn-export" type="button" title="导出备份">
+                <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"
+                  />
+                </svg>
+              </button>
             </div>
-            <div class="toolbar-actions">
-              <button id="btn-edit" class="icon-btn" title="编辑账号">
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M10.8 3.2l2 2-7 7-2.8.8.8-2.8 7-7z" />
-                  <path d="M3 13.5h10" />
-                </svg>
-              </button>
-              <button id="btn-pause" class="icon-btn" title="暂停这个账号">
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.2v7.6M10 4.2v7.6" /></svg>
-              </button>
-              <button id="btn-status" class="icon-btn" title="刷新状态与额度">
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M13 8a5 5 0 1 1-1.6-3.7" />
-                  <path d="M13.2 2.6v2.6h-2.6" />
-                </svg>
-              </button>
-              <button id="btn-export" class="icon-btn" title="导出备份">
-                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M8 10.6V2.8M5.2 5.4 8 2.6l2.8 2.8M3 10.6v2.4h10v-2.4" />
-                </svg>
-              </button>
-            </div>
-          </header>
-
-          <div class="chat-body">
-            <div id="messages" class="messages" aria-live="polite"></div>
-            <button id="jump-latest" class="jump-latest" hidden>↓ 新消息</button>
           </div>
 
-          <form id="composer" class="composer">
-            <div class="composer-card">
-              <textarea id="prompt" rows="1" placeholder="问点什么…" spellcheck="false"></textarea>
-              <div class="composer-foot">
-                <span class="composer-hints">
-                  <span id="send-hint" class="composer-hint"></span>
-                  <span class="kbd-hint"><kbd>⌘</kbd><kbd>↩</kbd> 发送</span>
+          <div class="stream" id="chat-scroll">
+            <div class="col" id="messages" aria-live="polite"></div>
+          </div>
+
+          <button id="jump-latest" class="jump" type="button" hidden>↓ 新消息</button>
+
+          <!-- 只读提示条：这条会话上游不允许写，给一句能落地的话 + 去的路 -->
+          <div class="robar" id="ro-bar" hidden>
+            <span class="ro-t">此会话只读</span>
+            <span class="ro-r num" id="ro-reason"></span>
+            <span class="sp"></span>
+            <button class="ro-go" id="btn-ro-go" type="button">回复请到主会话 →</button>
+          </div>
+
+          <!-- 行内状态行：错误/提示都落这一行，绝不压在输入框上 -->
+          <div class="sline" id="status-line" hidden></div>
+
+          <div class="composer">
+            <div class="cbox" id="cbox">
+              <textarea
+                id="prompt"
+                rows="1"
+                placeholder="问点什么…"
+                spellcheck="false"
+                autocomplete="off"
+              ></textarea>
+              <div class="cbot">
+                <span class="icbtn att" id="btn-attach" title="附件：暂不支持">
+                  <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                    <path
+                      d="M209.66,122.34a8,8,0,0,1,0,11.32l-82.05,82a56,56,0,0,1-79.2-79.21L147.67,35.73a40,40,0,1,1,56.61,56.55L105,193A24,24,0,1,1,71,159L154.3,74.38A8,8,0,1,1,165.7,85.6L82.39,170.31a8,8,0,1,0,11.27,11.36L192.93,81A24,24,0,1,0,159,47L59.76,147.68a40,40,0,1,0,56.53,56.62l82.06-82A8,8,0,0,1,209.66,122.34Z"
+                    />
+                  </svg>
                 </span>
-                <button id="btn-send" type="submit" class="primary send-btn">发送</button>
+                <div class="hint" id="send-kbd"><b>⏎</b> 发送 · <b>⇧⏎</b> 换行</div>
+                <div class="sp"></div>
+                <button id="btn-send" class="send" type="button" title="发送（⏎）">
+                  <svg class="ic" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                    <path
+                      d="M208,56V128a8,8,0,0,1-16,0V73.66L66.34,199.31a8,8,0,0,1-11.31-11.31L180.69,62.34H128a8,8,0,0,1,0-16h72A8,8,0,0,1,208,56Z"
+                    />
+                  </svg>
+                </button>
               </div>
             </div>
-          </form>
-        </section>
-      </main>
+          </div>
+        </div>
+      </section>
     </div>
 
-    <!-- ── sheet：登录 ───────────────────────────────────────── -->
+    <!-- ── sheet：登录 ─────────────────────────────────────────── -->
     <dialog id="login-dialog" class="sheet">
       <form id="login-form" method="dialog">
         <div class="sheet-progress" hidden></div>
@@ -132,12 +217,12 @@
           <button id="btn-manual" type="button" class="link-btn">粘贴 Cookie 手动添加</button>
           <span class="spacer"></span>
           <button id="btn-login-cancel" value="cancel" class="ghost" formnovalidate>取消</button>
-          <button id="btn-login-go" type="button" class="primary">开始登录</button>
+          <button id="btn-login-go" type="button" class="primary-btn small">开始登录</button>
         </footer>
       </form>
     </dialog>
 
-    <!-- ── sheet：手动添加（cookie 粘贴） ───────────────────── -->
+    <!-- ── sheet：手动添加 ─────────────────────────────────────── -->
     <dialog id="account-dialog" class="sheet">
       <form id="account-form" method="dialog">
         <div class="sheet-progress" hidden></div>
@@ -161,12 +246,12 @@
         <footer class="sheet-foot">
           <span class="spacer"></span>
           <button value="cancel" class="ghost" formnovalidate>取消</button>
-          <button type="submit" value="ok" class="primary">保存</button>
+          <button type="submit" value="ok" class="primary-btn small">保存</button>
         </footer>
       </form>
     </dialog>
 
-    <!-- ── sheet：编辑账号 ───────────────────────────────────── -->
+    <!-- ── sheet：编辑账号 ─────────────────────────────────────── -->
     <dialog id="edit-dialog" class="sheet">
       <form id="edit-form" method="dialog">
         <div class="sheet-progress" hidden></div>
@@ -191,12 +276,12 @@
           <button id="btn-delete" type="button" class="danger-text">删除账号</button>
           <span class="spacer"></span>
           <button value="cancel" class="ghost" formnovalidate>取消</button>
-          <button type="submit" value="ok" class="primary">保存</button>
+          <button type="submit" value="ok" class="primary-btn small">保存</button>
         </footer>
       </form>
     </dialog>
 
-    <!-- ── sheet：设置 ───────────────────────────────────────── -->
+    <!-- ── sheet：设置 ─────────────────────────────────────────── -->
     <dialog id="settings-dialog" class="sheet">
       <form id="settings-form" method="dialog">
         <div class="sheet-progress" hidden></div>
@@ -223,16 +308,55 @@
             <span>允许直连（未配出口的账号直接打上游）</span>
           </label>
           <p class="sheet-note">debug 构建默认开、release 默认关（生产 fail-closed）。</p>
+
+          <div class="sect sheet-sect"><span>额度</span><em></em></div>
+          <div class="perm"><span>已用</span><b id="quota-used" class="on">—</b></div>
+          <div class="perm"><span>套餐</span><b id="quota-plan">—</b></div>
+          <div class="perm"><span>重置</span><b id="quota-reset">—</b></div>
+          <div class="perm"><span>额外额度</span><b id="quota-extra">—</b></div>
+          <p class="sheet-note" id="quota-note">上游没返回额度。</p>
+          <p class="sheet-note" id="quota-attempts" hidden></p>
+
+          <div class="sect sheet-sect"><span>头像</span><em></em></div>
+          <div class="perm"><span>来源</span><b id="avatar-src">—</b></div>
+          <div class="perm"><span>文件</span><b id="avatar-file">—</b></div>
+          <p class="sheet-note" id="avatar-note">只认真实头像；拿不到就什么都不画。</p>
+
+          <div class="sect sheet-sect"><span>系统权限</span><em></em></div>
+          <div class="perm"><span>屏幕录制</span><b id="perm-screen" class="perm-btn off">未授权</b></div>
+          <div class="perm"><span>辅助功能</span><b id="perm-access" class="perm-btn off">未授权</b></div>
+          <div class="perm"><span>浏览器控制</span><b class="on">按请求</b></div>
+          <p class="sheet-note">未授权时点右侧状态去系统设置授权；授权后回到本窗口会重新检测。</p>
         </div>
         <footer class="sheet-foot">
           <span class="spacer"></span>
           <button value="cancel" class="ghost" formnovalidate>取消</button>
-          <button type="submit" value="ok" class="primary">保存</button>
+          <button type="submit" value="ok" class="primary-btn small">保存</button>
         </footer>
       </form>
     </dialog>
 
-    <!-- ── 全屏看图 ─────────────────────────────────────────── -->
+    <!-- ── sheet：权限审批 ─────────────────────────────────────── -->
+    <dialog id="approval-dialog" class="sheet">
+      <div class="sheet-progress" hidden></div>
+      <header class="sheet-head">
+        <h2 id="approval-title">Muse 请求权限</h2>
+        <span class="sheet-count" id="approval-count"></span>
+      </header>
+      <div class="sheet-body">
+        <p class="approval-summary" id="approval-summary"></p>
+        <ul class="approval-list" id="approval-list"></ul>
+        <p class="sheet-note" id="approval-note"></p>
+        <p class="sheet-error" id="approval-error" hidden></p>
+      </div>
+      <footer class="sheet-foot approval-foot">
+        <button id="btn-approve-once" type="button" class="primary-btn small">允许一次</button>
+        <button id="btn-approve-scope" type="button" class="ghost">本次会话</button>
+        <button id="btn-deny" type="button" class="ghost danger-text">拒绝</button>
+      </footer>
+    </dialog>
+
+    <!-- ── 全屏看图 ────────────────────────────────────────────── -->
     <div id="lightbox" class="lightbox" hidden>
       <img id="lightbox-img" alt="" />
     </div>

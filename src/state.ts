@@ -7,6 +7,8 @@ interface UiState {
   threadId: string | null;
   threads: ThreadView[];
   threadsError: string | null;
+  /** 上游列表被截断（某页失败/撞上限）：会话数显示成 `N+`。 */
+  threadsTruncated: boolean;
   messages: Message[];
   streamingText: string;
   sending: boolean;
@@ -20,6 +22,7 @@ export const state: UiState = {
   threadId: null,
   threads: [],
   threadsError: null,
+  threadsTruncated: false,
   messages: [],
   streamingText: "",
   sending: false,

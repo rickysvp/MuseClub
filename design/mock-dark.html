@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Muse Club — design mock</title>
+<style>
+  :root{
+    --accent:#c6ff3d; --accent-dim:rgba(198,255,61,.12); --on-accent:#0b0b0c;
+    --danger:#ff5f57; --warn:#febc2e; --ok:#28c840;
+    --bg:#0c0d10; --panel:#101114; --raised:#16181b; --raised-2:#1b1e22;
+    --line:#1d1f24; --line-2:#282b31;
+    --t1:#eef0f4; --t2:#a5a9b1; --t3:#74787f; --t4:#54585e; --body:#d9dce2; --bub:#dfe2e7;
+    --r2:2px; --r3:3px; --r4:4px; --r5:5px;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+    --dur:120ms; --ease:cubic-bezier(.2,.7,.3,1);
+  }
+  [data-theme="light"]{
+    --bg:#fcfcfd; --panel:#f4f4f6; --raised:#fff; --raised-2:#eeeef1;
+    --line:#e5e5e9; --line-2:#d7d7dc;
+    --t1:#131316; --t2:#5b5b63; --t3:#8b8b93; --t4:#a0a0a8; --body:#1b1b1f; --bub:#1b1b1f;
+    --accent:#84c400; --accent-dim:rgba(132,196,0,.12);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{height:100vh;font-family:var(--font);background:#212226;display:flex;align-items:center;justify-content:center;-webkit-font-smoothing:antialiased;color:var(--t1)}
+  .num{font-variant-numeric:tabular-nums}
+
+  .window{
+    width:1040px;height:720px;background:var(--bg);border-radius:10px;overflow:hidden;
+    display:grid;grid-template-columns:222px 240px 1fr;grid-template-rows:38px 1fr;
+    box-shadow:0 28px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.05) inset;
+  }
+
+  /* titlebar strip */
+  .strip{grid-column:1/4;display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:1px solid var(--line)}
+  .lights{display:flex;gap:8px}
+  .lights i{width:12px;height:12px;border-radius:50%;display:block}
+  .lights i:nth-child(1){background:var(--danger)}.lights i:nth-child(2){background:var(--warn)}.lights i:nth-child(3){background:var(--ok)}
+  .brand{display:flex;align-items:center;gap:8px;padding-left:2px}
+  .brand .sq{width:4px;height:4px;background:var(--accent);display:block}
+  .brand .word{font-size:9.5px;letter-spacing:.2em;color:var(--t3);line-height:1}
+  .strip .right{margin-left:auto;font-size:9.5px;letter-spacing:.12em;color:var(--t4)}
+
+  /* sidebar */
+  .sidebar{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px 0;min-height:0;overflow:hidden}
+  .sect{display:flex;align-items:center;gap:8px;padding:2px 4px 8px}
+  .sect span{font-size:9.5px;letter-spacing:.16em;color:var(--t4);text-transform:uppercase}
+  .sect em{flex:1;height:1px;background:var(--line)}
+  .sect b{font-size:10px;color:var(--t4);font-weight:500}
+
+  /* account row */
+  .acct{border:1px solid transparent;border-radius:var(--r3);padding:8px 8px 9px;margin-bottom:6px;position:relative}
+  .acct.sel{background:var(--raised);border-color:var(--line-2)}
+  .acct.sel::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:2px;background:var(--accent)}
+  .acct .a1{display:flex;align-items:center;gap:8px}
+  .acct .ava{width:24px;height:24px;border-radius:var(--r3);background:var(--raised-2);border:1px solid var(--line-2);display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:600;position:relative;flex:0 0 auto}
+  .acct .ava::after{content:"";position:absolute;right:-1px;bottom:-1px;width:5px;height:5px;background:var(--accent)}
+  .acct .nm{font-size:13px;font-weight:600;letter-spacing:-.01em}
+  .acct .live{width:5px;height:5px;border-radius:50%;background:var(--accent);margin-left:auto}
+  .acct .a2{display:flex;align-items:baseline;justify-content:space-between;margin-top:7px;font-family:var(--mono);font-size:10px;color:var(--t3)}
+  .acct .a2 .q{color:var(--t4)}
+  .acct .bar{margin-top:6px;height:2px;background:var(--line-2);border-radius:1px;overflow:hidden}
+  .acct .bar i{display:block;height:100%;background:var(--accent)}
+  .hintline{display:flex;justify-content:space-between;align-items:center;padding:2px 8px 0;font-size:9.5px;color:var(--t4);letter-spacing:.02em}
+  .hintline a{color:var(--t4);text-decoration:none;font-size:9.5px}
+  .hintline a:hover{color:var(--t2);text-decoration:underline;text-underline-offset:2px}
+
+  .spacer{flex:1}
+  .footnav{border-top:1px solid var(--line);padding:8px 0 9px}
+  .footnav a{display:flex;align-items:center;gap:8px;height:30px;padding:0 6px;border-radius:var(--r3);font-size:11.5px;color:var(--t3);text-decoration:none}
+  .footnav a:hover{background:var(--line);color:var(--t1)}
+  .footnav .kbd{margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--t4)}
+
+  /* threads */
+  .col2{background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:10px 10px 0;min-height:0;overflow:hidden}
+  .search{height:30px;border:1px solid var(--line-2);border-radius:var(--r4);display:flex;align-items:center;gap:7px;padding:0 8px;color:var(--t4);font-size:11.5px;margin-bottom:12px}
+  .search kbd{margin-left:auto;font-family:var(--mono);font-size:9.5px;border:1px solid var(--line-2);border-radius:var(--r2);padding:1px 4px;color:var(--t4)}
+  .col2 .head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 8px}
+  .col2 .head span{font-size:9.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--t4)}
+  .ib{width:24px;height:24px;display:flex;align-items:center;justify-content:center;border-radius:var(--r3);color:var(--t3);border:1px solid transparent}
+  .ib:hover{background:var(--raised);border-color:var(--line);color:var(--t1)}
+
+  .trow{height:40px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:var(--r3);font-size:12.5px;color:var(--t2);position:relative}
+  .trow .tt{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .trow.sub{padding-left:20px}
+  .trow.sub::after{content:"";position:absolute;left:10px;top:13px;bottom:13px;width:1px;background:var(--line-2)}
+  .trow .meta{font-family:var(--mono);font-size:9.5px;color:var(--t4)}
+  .trow.on{background:var(--raised);color:var(--t1)}
+  .trow.on .tt{font-weight:500}
+  .trow.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;background:var(--accent)}
+  .chip{font-size:9.5px;line-height:1;padding:2px 4px;border:1px solid var(--line-2);border-radius:var(--r2);color:var(--t3)}
+  .chip.hot{color:var(--accent);border-color:#3b4222}
+
+  /* main */
+  .main{display:flex;flex-direction:column;min-width:0;min-height:0}
+  .topbar{height:44px;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 14px 0 22px;border-bottom:1px solid var(--line)}
+  .topbar .t{font-size:13px;font-weight:600;letter-spacing:-.01em}
+  .topbar .sub{font-size:10.5px;color:var(--t4);font-family:var(--mono)}
+  .topbar .acts{margin-left:auto;display:flex;align-items:center;gap:2px}
+  .acctchip{display:flex;align-items:center;gap:6px;height:22px;padding:0 6px 0 3px;border:1px solid var(--line-2);border-radius:var(--r2);font-size:10.5px;color:var(--t2);margin-right:6px}
+  .acctchip .mini{width:16px;height:16px;border-radius:2px;background:var(--raised-2);display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:600;color:var(--t1)}
+  .acctchip .cv{width:0;height:0;border-left:3px solid transparent;border-right:3px solid transparent;border-top:4px solid var(--t4);margin-left:1px}
+  .egress{display:flex;align-items:center;gap:6px;height:22px;padding:0 7px;border:1px solid var(--line-2);border-radius:var(--r2);font-size:9.5px;letter-spacing:.04em;color:var(--t3);margin-right:8px}
+  .egress i{width:4px;height:4px;border-radius:50%;background:var(--t4)}
+
+  .scroll{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+  .body{width:100%;padding:18px 26px 6px}
+  .day{display:flex;align-items:center;gap:10px;padding:0 0 16px}
+  .day em{flex:1;height:1px;background:var(--line)}
+  .day span{font-size:9.5px;letter-spacing:.14em;color:var(--t4);text-transform:uppercase}
+
+  .msg{padding:0;margin-bottom:20px}
+  .msg .who{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+  .mark{width:19px;height:19px;border-radius:var(--r3);background:var(--raised);border:1px solid var(--line-2);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:600;color:var(--t2)}
+  .msg .who .n{font-size:11.5px;font-weight:600;color:var(--t2)}
+  .msg .who .tm{font-family:var(--mono);font-size:9.5px;color:var(--t4)}
+  .msg .txt{font-size:13.5px;line-height:1.68;color:var(--body);max-width:500px}
+  .msg.me{display:flex;flex-direction:column;align-items:flex-end}
+  .msg.me .bub{background:var(--raised);border:1px solid var(--line);border-radius:var(--r4);padding:9px 12px;font-size:12.5px;line-height:1.6;color:var(--bub);max-width:400px}
+  .msg.me .tm{font-family:var(--mono);font-size:9.5px;color:var(--t4);margin-top:5px}
+
+  figure{margin-top:10px;width:280px}
+  figure img{width:100%;display:block;border-radius:var(--r3);border:1px solid var(--line-2)}
+  figcaption{display:flex;gap:8px;margin-top:6px;font-size:9.5px;color:var(--t4);font-family:var(--mono)}
+
+  .composer{flex:0 0 auto;padding:4px 26px 18px}
+  .card2{border:1px solid var(--line-2);border-radius:var(--r5);background:var(--raised);padding:10px 12px 8px}
+  .card2 .ph{font-size:12.5px;color:var(--t4);padding:1px 0 11px}
+  .card2 .bot{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:8px}
+  .card2 .h{font-size:9.5px;letter-spacing:.02em;color:var(--t4);display:flex;align-items:center;gap:5px}
+  .card2 .h i{width:4px;height:4px;border-radius:50%;background:var(--t4)}
+  .card2 .h b{color:var(--t3);font-weight:500}
+  .send{margin-left:auto;width:25px;height:25px;border-radius:var(--r3);background:var(--accent);display:flex;align-items:center;justify-content:center;color:var(--on-accent)}
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="strip">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="brand">
+      <span class="word">MUSE CLUB</span>
+      <i class="sq"></i>
+    </div>
+    <div class="right num">LOCAL · 1 ACCOUNT</div>
+  </div>
+
+  <aside class="sidebar">
+    <div class="sect"><span>账号</span><em></em><b class="num">01</b></div>
+
+    <div class="acct sel">
+      <div class="a1">
+        <div class="ava">M</div>
+        <div class="nm">Muse</div>
+        <i class="live"></i>
+      </div>
+      <div class="a2">
+        <span class="ip num">113.161.75.24</span>
+        <span class="q num">额度 —</span>
+      </div>
+    </div>
+
+    <div class="hintline"><a href="#">直连 · 未配置代理</a></div>
+
+    <div class="spacer"></div>
+
+    <div class="footnav">
+      <a href="#"><svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.5"/></svg>登录新账号<span class="kbd">⌘⇧A</span></a>
+      <a href="#"><svg width="12" height="12" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="2.1" stroke="currentColor" stroke-width="1.4"/><path d="M7 1.2v1.5M7 11.3v1.5M1.2 7h1.5M11.3 7h1.5M3 3l1 1M10 10l1 1M11 3l-1 1M4 10l-1 1" stroke="currentColor" stroke-width="1.2"/></svg>设置<span class="kbd">⌘,</span></a>
+    </div>
+  </aside>
+
+  <section class="col2">
+    <div class="search">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><circle cx="5.1" cy="5.1" r="3.5" stroke="currentColor" stroke-width="1.4"/><path d="M7.8 7.8L10.4 10.4" stroke="currentColor" stroke-width="1.4"/></svg>
+      搜索会话<kbd>⌘F</kbd>
+    </div>
+    <div class="head"><span>会话</span><div class="ib"><svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.5"/></svg></div></div>
+    <div class="trow on"><span class="tt">默认会话</span><span class="meta">14</span></div>
+    <div class="trow"><span class="tt">Register an email at muse.ai</span><span class="chip">主</span></div>
+    <div class="trow sub"><span class="tt">提供邮箱联系方式</span><span class="chip hot">1 未读</span></div>
+  </section>
+
+  <section class="main">
+    <header class="topbar">
+      <div class="t">默认会话</div>
+      <div class="sub">14 条 · 本机保存</div>
+      <div class="acts">
+        <div class="acctchip"><span class="mini">M</span>Muse<i class="cv"></i></div>
+        <div class="egress"><i></i>直连</div>
+        <div class="ib"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M10.4 2.6l3 3L6 13l-4 1 1-4 7.4-7.4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></div>
+        <div class="ib"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M6 3.5v9M10 3.5v9" stroke="currentColor" stroke-width="1.5"/></svg></div>
+        <div class="ib"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M13 8a5 5 0 1 1-1.7-3.8M13 2.2v3.1h-3.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></div>
+        <div class="ib"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 2.2v7.6M5.2 7l2.8 2.8L10.8 7M3.2 13h9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></div>
+      </div>
+    </header>
+
+    <div class="scroll">
+      <div class="body">
+        <div class="day"><em></em><span>今天 · 22:05</span><em></em></div>
+
+        <div class="msg me">
+          <div class="bub">用一张图回答我：画一只戴墨镜的柴犬，卡通风格。直接出图，不要解释。</div>
+          <div class="tm">22:05</div>
+        </div>
+
+        <div class="msg">
+          <div class="who"><span class="mark">M</span><span class="n">Muse</span><span class="tm">22:06</span></div>
+          <div class="txt">
+            在这，刚才那张可能没显示出来，我转成 JPG 重新发。
+            <figure>
+              <img src="file:///Users/ricky/Library/Application%20Support/com.rickylau.musemanager/media/c3e92cb7-6261-4549-ab93-798b4aea1034/9f4224f8c845e5cf.jpg" alt="shiba" />
+              <figcaption><span>shiba-sunglasses.jpg</span><span>659 KB · 1600×1600</span></figcaption>
+            </figure>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="card2">
+        <div class="ph">问点什么…</div>
+        <div class="bot">
+          <div class="h"><i></i>直连 · 请求走本机 IP</div>
+          <div class="h" style="margin-left:12px">⌘↩ 发送</div>
+          <div class="send"><svg width="12" height="12" viewBox="0 0 14 14" fill="none"><path d="M7 11.2V3.2M3.4 6.8L7 3.2l3.6 3.6" stroke="currentColor" stroke-width="1.7"/></svg></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>
