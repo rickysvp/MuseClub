@@ -1,0 +1,54 @@
+name: release
+
+# 打 tag（v0.1.0 这种）就构建 macOS 包并挂到 GitHub Release 上。
+# 版本号只认 tauri.conf.json / Cargo.toml / package.json 里的 version，tag 要和它一致。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    # macos-14 是 Apple Silicon，和本地打包出来的 arm64 一致
+    runs-on: macos-14
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 装前端依赖
+        run: npm ci
+
+      - name: 构建并发布
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          tauriScript: npm run tauri
+          args: --bundles app,dmg
+          tagName: v__VERSION__
+          releaseName: "Muse Club v__VERSION__"
+          releaseBody: |
+            下载 `Muse Club___VERSION___aarch64.dmg`，拖进「应用程序」即可。
+
+            - 只支持 Apple Silicon（arm64）macOS 13+
+            - 未做 Apple 公证（ad-hoc 签名），首次打开请右键 →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」
+          releaseDraft: true
+          prerelease: false
