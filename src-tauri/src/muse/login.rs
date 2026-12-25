@@ -164,6 +164,25 @@ impl LoginManager {
     Ok(())
   }
 
+  /// 只关窗口、**不清** data store：头像第三条路之后还要用这份登录态。
+  pub async fn close(&self, app: &AppHandle, uuid: &str) -> Result<(), String> {
+    let label = self
+      .open
+      .lock()
+      .ok()
+      .and_then(|mut map| map.remove(uuid.trim()));
+    if let Ok(mut map) = self.probed.lock() {
+      map.remove(uuid.trim());
+    }
+    if let Some(label) = label {
+      if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.close();
+      }
+    }
+    eprintln!("[login] close uuid={uuid}（保留 data store 给头像复用）");
+    Ok(())
+  }
+
   /// 这个 uuid 是否还有打开的登录窗口（用户手动关窗后不要再轮询）。
   pub fn is_open(&self, app: &AppHandle, uuid: &str) -> bool {
     let label = self

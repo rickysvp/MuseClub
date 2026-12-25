@@ -1,4 +1,4 @@
-//! SQLite 存储：3 张表 + 迁移骨架。
+//! SQLite 存储：3 张表 + 迁移骨架（v3：账号头像落盘路径、登录 store uuid）。
 //!
 //! 设计要点（对照方案第四节）：
 //! - 高频字段直接建列，不做「整行 JSON blob」，迁移用 `user_version`。
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::FieldCipher;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +33,12 @@ pub struct Account {
   pub quota_reset_at: Option<i64>,
   pub last_checked_at: Option<i64>,
   pub created_at: i64,
+  /// 真头像落盘后的绝对路径；上游没有头像就是 `None`（UI 什么都不画，不造假）。
+  #[serde(default)]
+  pub avatar_path: Option<String>,
+  /// 这个账号登录时用的 WKWebsiteDataStore uuid（头像第三条路要复用同一个 store）。
+  #[serde(default)]
+  pub store_uuid: Option<String>,
 }
 
 /// 一条回复里的媒体（图片/视频/文件）。
@@ -70,6 +76,38 @@ pub struct Message {
   #[serde(default)]
   pub media: Option<Vec<MediaItem>>,
   pub created_at: i64,
+  /// 投递状态：`pending`（已落库、上游还没接受）/ `sent` / `failed`。
+  /// 老行由迁移补成 `sent`——v9 之前没有这个维度，那些行确实发出去过。
+  #[serde(default = "default_state")]
+  pub state: String,
+}
+
+fn default_state() -> String {
+  "sent".to_string()
+}
+
+/// 合法状态值；收到别的一律当 `sent`，避免 UI 出现没定义过的分支。
+fn normalize_state(state: &str) -> &'static str {
+  match state {
+    "pending" => "pending",
+    "failed" => "failed",
+    _ => "sent",
+  }
+}
+
+fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+  let media: Option<String> = row.get(6)?;
+  Ok(Message {
+    id: row.get(0)?,
+    account_id: row.get(1)?,
+    thread_id: row.get(2)?,
+    role: row.get(3)?,
+    content: row.get(4)?,
+    // 老行 media 是 NULL；解析失败也不能让整条历史读不出来。
+    media: media.and_then(|raw| serde_json::from_str::<Vec<MediaItem>>(&raw).ok()),
+    created_at: row.get(5)?,
+    state: row.get(7).unwrap_or_else(|_| "sent".to_string()),
+  })
 }
 
 /// 一个本地 thread 的概况（会话切换器用）。
@@ -144,6 +182,13 @@ impl Store {
       .pragma_update(None, "foreign_keys", "ON")
       .map_err(map_err)?;
     migrate(&conn)?;
+    // 进程重启后不会有 turn 在跑：上次没等到回包的 `pending` 一律算失败，界面给重试。
+    conn
+      .execute(
+        "UPDATE messages SET state = 'failed' WHERE state = 'pending'",
+        [],
+      )
+      .map_err(map_err)?;
     let cipher = FieldCipher::load_or_create(key_path).map_err(|e| e.to_string())?;
     Ok(Self {
       conn: Mutex::new(conn),
@@ -176,7 +221,8 @@ impl Store {
     let mut stmt = conn
       .prepare(
         "SELECT id, alias, proxy_url, auth_state, paused, quota_used, quota_total, quota_reset_at, \
-         last_checked_at, created_at, cookie_enc FROM accounts ORDER BY created_at ASC",
+         last_checked_at, created_at, cookie_enc, avatar_path, store_uuid \
+         FROM accounts ORDER BY created_at ASC",
       )
       .map_err(map_err)?;
     let rows = stmt
@@ -193,6 +239,8 @@ impl Store {
           quota_reset_at: row.get(7)?,
           last_checked_at: row.get(8)?,
           created_at: row.get(9)?,
+          avatar_path: row.get(11)?,
+          store_uuid: row.get(12)?,
         };
         let blob: Option<Vec<u8>> = row.get(10)?;
         Ok((account, blob))
@@ -240,6 +288,7 @@ impl Store {
     alias: &str,
     cookie: &str,
     proxy_url: &str,
+    store_uuid: Option<&str>,
   ) -> Result<Account, String> {
     // 空字符串统一落成 NULL：UI 侧「没有出口」就是 null，不是 ""。
     let proxy_url = proxy_url.trim();
@@ -250,6 +299,7 @@ impl Store {
     };
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
+    let store_uuid = store_uuid.map(str::trim).filter(|s| !s.is_empty());
     let sealed = self
       .cipher
       .seal(cookie)
@@ -258,15 +308,27 @@ impl Store {
       let conn = self.lock();
       conn
         .execute(
-          "INSERT INTO accounts (id, alias, cookie_enc, proxy_url, auth_state, created_at) \
-           VALUES (?1, ?2, ?3, ?4, 'unknown', ?5)",
-          params![id, alias, sealed, proxy_url, now],
+          "INSERT INTO accounts (id, alias, cookie_enc, proxy_url, auth_state, created_at, store_uuid) \
+           VALUES (?1, ?2, ?3, ?4, 'unknown', ?5, ?6)",
+          params![id, alias, sealed, proxy_url, now, store_uuid],
         )
         .map_err(map_err)?;
     }
     self
       .get_account(&id)?
       .ok_or_else(|| "账号写入后读不到".to_string())
+  }
+
+  /// 头像落盘后把路径写回账号；`None` = 上游没有头像（清掉旧值，别留过期文件路径）。
+  pub fn set_avatar_path(&self, id: &str, path: Option<&str>) -> Result<(), String> {
+    let conn = self.lock();
+    conn
+      .execute(
+        "UPDATE accounts SET avatar_path = ?2 WHERE id = ?1",
+        params![id, path],
+      )
+      .map_err(map_err)?;
+    Ok(())
   }
 
   pub fn update_account(
@@ -373,6 +435,19 @@ impl Store {
     content: &str,
     media: Option<&[MediaItem]>,
   ) -> Result<Message, String> {
+    self.append_message_full(account_id, thread_id, role, content, media, "sent")
+  }
+
+  /// 带投递状态的落库：用户消息先落 `pending`，上游接受后改 `sent`，被拒改 `failed`。
+  pub fn append_message_full(
+    &self,
+    account_id: &str,
+    thread_id: &str,
+    role: &str,
+    content: &str,
+    media: Option<&[MediaItem]>,
+    state: &str,
+  ) -> Result<Message, String> {
     let media_json = match media {
       Some(items) if !items.is_empty() => Some(serde_json::to_string(items).map_err(map_err)?),
       _ => None,
@@ -387,12 +462,13 @@ impl Store {
         .filter(|items| !items.is_empty())
         .map(|items| items.to_vec()),
       created_at: now_ms(),
+      state: normalize_state(state).to_string(),
     };
     let conn = self.lock();
     conn
       .execute(
-        "INSERT INTO messages (id, account_id, thread_id, role, content, media, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO messages (id, account_id, thread_id, role, content, media, created_at, state) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
           msg.id,
           msg.account_id,
@@ -400,11 +476,85 @@ impl Store {
           msg.role,
           msg.content,
           media_json,
-          msg.created_at
+          msg.created_at,
+          msg.state
         ],
       )
       .map_err(map_err)?;
     Ok(msg)
+  }
+
+  /// 按上游 `message_id` 幂等写入（补拉历史用）。
+  ///
+  /// 同一条上游消息反复同步只会覆盖同一行，不会重复堆消息；`id` 由调用方
+  /// 用 `up:<message_id>` 约定，和本地发送生成的 UUID 天然区分开。
+  #[allow(clippy::too_many_arguments)]
+  pub fn upsert_upstream_message(
+    &self,
+    id: &str,
+    account_id: &str,
+    thread_id: &str,
+    role: &str,
+    content: &str,
+    media: Option<&[MediaItem]>,
+    created_at: i64,
+  ) -> Result<(), String> {
+    let media_json = match media {
+      Some(items) if !items.is_empty() => Some(serde_json::to_string(items).map_err(map_err)?),
+      _ => None,
+    };
+    let conn = self.lock();
+    conn
+      .execute(
+        "INSERT INTO messages (id, account_id, thread_id, role, content, media, created_at, state) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent') \
+         ON CONFLICT(id) DO UPDATE SET \
+           content = excluded.content, \
+           media = COALESCE(excluded.media, messages.media), \
+           created_at = excluded.created_at, \
+           state = 'sent'",
+        params![
+          id,
+          account_id,
+          thread_id,
+          role,
+          content,
+          media_json,
+          created_at
+        ],
+      )
+      .map_err(map_err)?;
+    Ok(())
+  }
+
+  /// 只改状态，不动内容与时间（重试时也用它把 `failed` 改回 `pending`）。
+  pub fn set_message_state(&self, id: &str, state: &str) -> Result<(), String> {
+    let conn = self.lock();
+    conn
+      .execute(
+        "UPDATE messages SET state = ?1 WHERE id = ?2",
+        params![normalize_state(state), id],
+      )
+      .map_err(map_err)?;
+    Ok(())
+  }
+
+  /// 重试要用：按 id 取出那条用户消息（内容和线程都得原样重发）。
+  pub fn get_message(&self, id: &str) -> Result<Option<Message>, String> {
+    let conn = self.lock();
+    let mut stmt = conn
+      .prepare(
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state \
+         FROM messages WHERE id = ?1",
+      )
+      .map_err(map_err)?;
+    let mut rows = stmt
+      .query_map(params![id], row_to_message)
+      .map_err(map_err)?;
+    match rows.next() {
+      Some(row) => row.map(Some).map_err(map_err),
+      None => Ok(None),
+    }
   }
 
   /// 本地有哪些 thread（会话切换器的左半边）。纯 SQL，不联网。
@@ -428,6 +578,33 @@ impl Store {
           preview: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
         })
       })
+      .map_err(map_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+  }
+
+  /// 这个账号在本机落了多少条消息（左栏「本机消息」那一行）。
+  pub fn account_message_count(&self, account_id: &str) -> Result<i64, String> {
+    let conn = self.lock();
+    conn
+      .query_row(
+        "SELECT COUNT(*) FROM messages WHERE account_id = ?1",
+        [account_id],
+        |row| row.get::<_, i64>(0),
+      )
+      .map_err(map_err)
+  }
+
+  /// 这个账号最近的几条消息（跨 thread），用于左栏「最近」三行。
+  pub fn recent_messages(&self, account_id: &str, limit: usize) -> Result<Vec<Message>, String> {
+    let conn = self.lock();
+    let mut stmt = conn
+      .prepare(
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state FROM messages \
+         WHERE account_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+      )
+      .map_err(map_err)?;
+    let rows = stmt
+      .query_map(params![account_id, limit as i64], row_to_message)
       .map_err(map_err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
   }
@@ -456,24 +633,12 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, account_id, thread_id, role, content, created_at, media FROM messages \
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state FROM messages \
          WHERE account_id = ?1 AND thread_id = ?2 ORDER BY created_at ASC LIMIT ?3",
       )
       .map_err(map_err)?;
     let rows = stmt
-      .query_map(params![account_id, thread_id, limit as i64], |row| {
-        let media: Option<String> = row.get(6)?;
-        Ok(Message {
-          id: row.get(0)?,
-          account_id: row.get(1)?,
-          thread_id: row.get(2)?,
-          role: row.get(3)?,
-          content: row.get(4)?,
-          // 老行 media 是 NULL；解析失败也不能让整条历史读不出来。
-          media: media.and_then(|raw| serde_json::from_str::<Vec<MediaItem>>(&raw).ok()),
-          created_at: row.get(5)?,
-        })
-      })
+      .query_map(params![account_id, thread_id, limit as i64], row_to_message)
       .map_err(map_err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
   }
@@ -627,6 +792,15 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     add_column_if_missing(conn, "messages", "media", "TEXT")?;
     add_column_if_missing(conn, "accounts", "paused", "INTEGER NOT NULL DEFAULT 0")?;
   }
+  if version < 4 {
+    // v4：消息投递状态。加列幂等，既有行补 `sent`（它们确实发出去过）。
+    add_column_if_missing(conn, "messages", "state", "TEXT NOT NULL DEFAULT 'sent'")?;
+  }
+  if version < 3 {
+    // v3：账号头像落盘路径 + 登录时用的 data store uuid。加列幂等，既有行全为 NULL。
+    add_column_if_missing(conn, "accounts", "avatar_path", "TEXT")?;
+    add_column_if_missing(conn, "accounts", "store_uuid", "TEXT")?;
+  }
   conn
     .pragma_update(None, "user_version", SCHEMA_VERSION)
     .map_err(map_err)
@@ -674,6 +848,7 @@ mod tests {
         "主号",
         "session=PLAINTEXT_MARKER",
         "socks5h://u:p@127.0.0.1:1080",
+        None,
       )
       .unwrap();
     assert_eq!(
@@ -712,8 +887,8 @@ mod tests {
   #[test]
   fn cookie_fingerprint_is_stable_and_distinguishes_accounts() {
     let store = Store::open_in_memory().unwrap();
-    let a = store.insert_account("a", "sid=AAA", "").unwrap();
-    let b = store.insert_account("b", "sid=BBB", "").unwrap();
+    let a = store.insert_account("a", "sid=AAA", "", None).unwrap();
+    let b = store.insert_account("b", "sid=BBB", "", None).unwrap();
     assert_eq!(a.cookie_fingerprint, Some(cookie_fingerprint("sid=AAA")));
     assert_ne!(a.cookie_fingerprint, b.cookie_fingerprint);
     // 改 cookie 后指纹跟着变
@@ -730,7 +905,7 @@ mod tests {
   #[test]
   fn empty_proxy_is_stored_as_null() {
     let store = Store::open_in_memory().unwrap();
-    let account = store.insert_account("a", "c1", "   ").unwrap();
+    let account = store.insert_account("a", "c1", "   ", None).unwrap();
     assert_eq!(account.proxy_url, None);
     let cleared = store
       .update_account(&account.id, None, None, Some(""))
@@ -742,10 +917,10 @@ mod tests {
   fn messages_are_scoped_per_account_and_thread() {
     let store = Store::open_in_memory().unwrap();
     let a = store
-      .insert_account("a", "c1", "socks5h://127.0.0.1:1080")
+      .insert_account("a", "c1", "socks5h://127.0.0.1:1080", None)
       .unwrap();
     let b = store
-      .insert_account("b", "c2", "socks5h://127.0.0.1:1080")
+      .insert_account("b", "c2", "socks5h://127.0.0.1:1080", None)
       .unwrap();
     store.append_message(&a.id, "t1", "user", "hi a").unwrap();
     store.append_message(&b.id, "t1", "user", "hi b").unwrap();
@@ -758,7 +933,7 @@ mod tests {
   fn delete_account_drops_messages() {
     let store = Store::open_in_memory().unwrap();
     let a = store
-      .insert_account("a", "c1", "socks5h://127.0.0.1:1080")
+      .insert_account("a", "c1", "socks5h://127.0.0.1:1080", None)
       .unwrap();
     store.append_message(&a.id, "t", "user", "x").unwrap();
     store.delete_account(&a.id).unwrap();

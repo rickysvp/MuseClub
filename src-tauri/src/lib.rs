@@ -1,4 +1,4 @@
-//! Muse Manager —— 只服务单个 provider 的多账号桌面端。
+//! Muse Club —— 只服务单个 provider 的多账号桌面端。
 //!
 //! 硬约束（写进 README，超了就砍功能）：代码预算 ≈7,500 行、依赖 13~14 个、
 //! 常驻内存 ≤120MB、冷启动 ≤1.2s、包体 ≤14MB。
@@ -111,6 +111,15 @@ pub fn run() {
 
       scheduler::spawn(app.handle().clone(), registry, store);
 
+      // 上游推审批事件（approvals.snapshot 等）时，只通知前端去刷待审批列表：
+      // 不在流式过程中另开 Noise 连接（网关会踢掉正在用的那条）。
+      {
+        let app_handle = app.handle().clone();
+        crate::muse::legacy::set_approval_hook(std::sync::Arc::new(move || {
+          let _ = tauri::Emitter::emit(&app_handle, "approvals_changed", ());
+        }));
+      }
+
       // dev 自检（只 debug 构建有）：点真实控件，不绕过前端 handler。
       // 桌面点击在这台机器上会误触别的窗口，所以一律用 eval 点自己的 DOM；
       // 时序由 Rust 侧 tokio 计时驱动（窗口被遮住时前端 setTimeout 会被 WebKit 节流）。
@@ -137,6 +146,21 @@ pub fn run() {
         }
       }
 
+      // 离屏截图（debug 专用）：锁屏 / 显示器休眠时 `screencapture` 只能拿到黑图，
+      // 验收截图改从 WebView 自己取一帧。
+      #[cfg(all(debug_assertions, target_os = "macos"))]
+      if let Ok(path) = std::env::var("MUSE_UI_SNAPSHOT") {
+        if !path.trim().is_empty() {
+          if let Some(window) = app.get_webview_window("main") {
+            let ms = std::env::var("MUSE_UI_SNAPSHOT_MS")
+              .ok()
+              .and_then(|raw| raw.trim().parse::<u64>().ok())
+              .unwrap_or(12_000);
+            crate::core::snapshot::schedule(window, ms, path.trim().to_string());
+          }
+        }
+      }
+
       #[cfg(all(debug_assertions, target_os = "macos"))]
       if std::env::var("MUSE_LOGIN_SELFTEST").is_ok() {
         crate::muse::login_selftest::spawn(app.handle().clone());
@@ -147,6 +171,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       commands::account_list,
       commands::account_add,
+      commands::avatar_refresh,
       commands::account_remove,
       commands::account_update,
       commands::import_cookies,
@@ -154,11 +179,22 @@ pub fn run() {
       commands::login_check,
       commands::login_cancel,
       commands::status_refresh,
+      commands::quota_states,
       commands::chat_send,
       commands::chat_history,
+      commands::chat_sync,
+      commands::media_bytes,
+      commands::chat_retry,
       commands::chat_cancel,
       commands::thread_list,
       commands::account_pause,
+      commands::approval_list,
+      commands::approval_decide,
+      commands::account_overview,
+      commands::egress_ip,
+      commands::quota_diagnose,
+      commands::perm_status,
+      commands::perm_request,
       #[cfg(debug_assertions)]
       commands::debug_note,
       commands::settings_get,
@@ -166,7 +202,7 @@ pub fn run() {
       commands::export,
     ])
     .run(tauri::generate_context!())
-    .expect("MuseManager 启动失败");
+    .expect("Muse Club 启动失败");
 }
 
 /// dev 自检步骤：把环境变量翻译成 (相对启动的毫秒, JS) 列表，由 Rust 侧顺序 eval。
@@ -182,7 +218,7 @@ fn ui_selftest_steps() -> Vec<(u64, String)> {
   let base = at("MUSE_UI_DELAY_MS", 3_000);
 
   // 通用的状态播报器：任何一步之后都能把「选中会话 / 消息数 / 焦点」打回 stdout。
-  const NOTE_FN: &str = "window.__mmNote=(tag)=>{window.__TAURI__.core.invoke('debug_note',{text:'note@'+tag+' thread='+(document.querySelector('.thread.selected')?.dataset.threadId??'-')+' msgs='+document.querySelectorAll('#messages .msg').length+' gap='+(()=>{const m=document.getElementById('messages');return m?Math.round(m.scrollHeight-m.scrollTop-m.clientHeight):-1;})()+' jump='+(!document.getElementById('jump-latest').hidden)+' focus='+(document.activeElement?.id||document.activeElement?.tagName)+' dialog='+(document.querySelector('dialog[open]')?.id??'none')});};";
+  const NOTE_FN: &str = "window.__mmNote=(tag)=>{window.__TAURI__.core.invoke('debug_note',{text:'note@'+tag+' thread='+(document.querySelector('.trow.on')?.dataset.threadId??'-')+' msgs='+document.querySelectorAll('#messages .msg').length+' gap='+(()=>{const m=document.getElementById('chat-scroll');return m?Math.round(m.scrollHeight-m.scrollTop-m.clientHeight):-1;})()+' jump='+(!document.getElementById('jump-latest').hidden)+' focus='+(document.activeElement?.id||document.activeElement?.tagName)+' dialog='+(document.querySelector('dialog[open]')?.id??'none')});};";
 
   // ---- t=base：一次性动作（主题、开弹窗、看大图、暂停、点某个选择器）
   let mut first: Vec<String> = vec![NOTE_FN.to_string()];
@@ -192,7 +228,9 @@ fn ui_selftest_steps() -> Vec<(u64, String)> {
       .chars()
       .filter(|c| c.is_ascii_alphabetic())
       .collect();
-    if theme == "light" || theme == "dark" {
+    if theme == "system" {
+      first.push("localStorage.removeItem('mm.theme');".to_string());
+    } else if theme == "light" || theme == "dark" {
       first.push(format!(
         "localStorage.setItem('mm.theme','{theme}');document.documentElement.dataset.theme='{theme}';"
       ));
@@ -225,6 +263,19 @@ fn ui_selftest_steps() -> Vec<(u64, String)> {
     if !sel.is_empty() {
       first.push(format!("document.querySelector('{sel}')?.click();"));
     }
+  }
+  // 任意 JS（dev 专用，例如把 status_refresh / approval_list 的返回值打进日志）
+  if let Ok(js) = std::env::var("MUSE_UI_EVAL") {
+    if !js.trim().is_empty() {
+      steps.push((at("MUSE_UI_EVAL_MS", base + 1_500), js));
+    }
+  }
+  // 注入一条审批请求走真实渲染路径（上游此刻没有待办时，用来验审批 sheet 的排版）
+  if std::env::var("MUSE_UI_APPROVAL").is_ok() {
+    steps.push((
+      at("MUSE_UI_APPROVAL_MS", base + 2_000),
+      "window.__mmShowApproval?.('demo');".to_string(),
+    ));
   }
   if !first.is_empty() {
     steps.push((base, first.join("")));
@@ -266,7 +317,7 @@ fn ui_selftest_steps() -> Vec<(u64, String)> {
   if let Ok(raw) = std::env::var("MUSE_UI_KEYS") {
     steps.push((
       base + 500,
-      "window.__mmKeyNote=(k)=>{const q=(s)=>{const e=document.querySelector(s);return e?(e.id||e.dataset.threadId||e.dataset.id||e.tagName):'none'};window.__TAURI__.core.invoke('debug_note',{text:'key='+k+' focus='+(document.activeElement?.id||document.activeElement?.tagName||'none')+' dialog='+(document.querySelector('dialog[open]')?.id??'none')+' account='+(document.querySelector('.account.selected')?.dataset.id??'-')+' thread='+(document.querySelector('.thread.selected')?.dataset.threadId??'-')+' promptLen='+document.getElementById('prompt').value.length+' search='+document.getElementById('search').value});};".to_string(),
+      "window.__mmKeyNote=(k)=>{const q=(s)=>{const e=document.querySelector(s);return e?(e.id||e.dataset.threadId||e.dataset.id||e.tagName):'none'};window.__TAURI__.core.invoke('debug_note',{text:'key='+k+' focus='+(document.activeElement?.id||document.activeElement?.tagName||'none')+' dialog='+(document.querySelector('dialog[open]')?.id??'none')+' account='+(document.querySelector('.acct.sel')?.dataset.accountId??'-')+' thread='+(document.querySelector('.trow.on')?.dataset.threadId??'-')+' promptLen='+document.getElementById('prompt').value.length+' search='+document.getElementById('search').value});};".to_string(),
     ));
     let mut cursor = base + 2_000;
     for item in raw.split(';') {
@@ -350,34 +401,79 @@ fn js_quote(raw: &str) -> String {
 }
 
 /// 把界面尺寸 / 关键 DOM 数值打回 stdout（截图之外的自证材料）。
+///
+/// v5 数值对齐：三栏 208/248/1fr、strip 38、工具条 44、账号行 / 会话行 / composer 高度、
+/// 以及「body 没有横向溢出」的硬证明（scrollWidth === clientWidth，且写了 document.title）。
 #[cfg(debug_assertions)]
 const DUMP_JS: &str = r#"(()=>{
-  const px=(el)=>{if(!el)return 'na';const r=el.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height);};
+  const box=(el)=>{if(!el)return 'na';const r=el.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height);};
   const h=(el)=>el?Math.round(el.getBoundingClientRect().height):-1;
-  const threads=[...document.querySelectorAll('#thread-list .thread')].map(r=>r.dataset.threadId+'|'+r.textContent.trim().replace(/\s+/g,' ')+'|'+Math.round(r.getBoundingClientRect().height));
-  const accounts=[...document.querySelectorAll('#account-list .account')].map(r=>r.textContent.trim().replace(/\s+/g,' ')+'|'+Math.round(r.getBoundingClientRect().height));
+  const over=(el)=>{if(!el)return 'na';return el.scrollWidth+'/'+el.clientWidth+(el.scrollWidth>el.clientWidth?'!':'=');};
+  const q=(sel)=>document.querySelector(sel);
+  const rows=[...document.querySelectorAll('#thread-list .th')].map(r=>r.dataset.threadId+'|'+r.textContent.trim().replace(/\s+/g,' ')+'|'+Math.round(r.getBoundingClientRect().height));
   const imgs=[...document.querySelectorAll('#messages img')].map(i=>i.naturalWidth+'x'+i.naturalHeight);
-  const m=document.getElementById('messages');
-  const gap=m?Math.round(m.scrollHeight-m.scrollTop-m.clientHeight):-1;
-  window.__TAURI__.core.invoke('debug_note',{text:'theme='+document.documentElement.dataset.theme
-    +' win='+px(document.getElementById('app'))
-    +' sidebar='+px(document.getElementById('sidebar'))
-    +' threads='+px(document.getElementById('threads-pane'))
-    +' toolbar='+h(document.querySelector('.toolbar'))
-    +' composer='+h(document.querySelector('.composer-card'))
-    +' acctRow='+h(document.querySelector('#account-list .account'))
-    +' threadRow='+h(document.querySelector('#thread-list .thread'))
-    +' msgs='+document.querySelectorAll('#messages .msg').length
+  const stream=document.getElementById('chat-scroll');
+  const gap=stream?Math.round(stream.scrollHeight-stream.scrollTop-stream.clientHeight):-1;
+  const card=q('#messages .imgcard');
+  const bub=q('#messages .me .bub');
+  const cbox=q('#cbox');
+  const onAcct=q('#account-list .acct.on');
+  const pct=q('#account-list .acct.on .quota');
+  const meter=q('#account-list .acct.on .meter');
+  const foot=q('aside.side .foot');
+  const aside=q('aside.side');
+  const navs=[...document.querySelectorAll('aside.side .foot .nav')];
+  const ava=q('#account-list .acct .ava img');
+  const bar52=q('.bar');
+  const side=q('aside.side');
+  const list=q('section.list');
+  const main=q('section.main');
+  const body=document.body;
+  const ok=body.scrollWidth===body.clientWidth;
+  const win=box(document.getElementById('app'));
+  const mdl=Math.round((side?side.getBoundingClientRect().width:0))+'/'+Math.round((list?list.getBoundingClientRect().width:0))+'/'+Math.round((main?main.getBoundingClientRect().width:0));
+  const footOk=foot&&aside?foot.getBoundingClientRect().bottom<=aside.getBoundingClientRect().bottom+0.5:false;
+  document.title='Muse Club · '+win+' · scroll='+body.scrollWidth+' client='+body.clientWidth+' · '+(ok?'no-h-overflow':'H-OVERFLOW');
+  window.__TAURI__.core.invoke('debug_note',{text:'dump theme='+document.documentElement.dataset.theme
+    +' title='+document.title
+    +' body='+over(body)
+    +' win='+win
+    +' bar='+h(bar52)
+    +' cols='+mdl
+    +' side='+box(side)
+    +' list='+box(list)
+    +' main='+box(main)
+    +' stream='+over(stream)
+    +' composer='+h(q('.composer'))
+    +' cbox='+h(cbox)
+    +' acct='+h(q('#account-list .acct'))
+    +' row='+h(q('#thread-list .th'))
+    +' ava='+(ava?Math.round(ava.getBoundingClientRect().width)+'x'+Math.round(ava.getBoundingClientRect().height):'none')
+    +' pct='+(pct?(pct.textContent??'-'):'-')
+    +' pctFont='+(pct?getComputedStyle(pct).fontSize:'-')
+    +' meter='+(meter?Math.round(meter.getBoundingClientRect().width)+'x'+Math.round(meter.getBoundingClientRect().height):'none')
+    +' meterFill='+(q('#account-list .acct.on .meter i')?Math.round(q('#account-list .acct.on .meter i').getBoundingClientRect().width):-1)
+    +' meterVsCard='+(meter&&onAcct?(Math.round(meter.getBoundingClientRect().width)===Math.round(onAcct.clientWidth-20)?'eq':'NE'):'na')
+    +' cardInner='+(onAcct?onAcct.clientWidth-20:-1)
+    +' ip='+(q('#account-list .acct.on .r2 .ip')?.textContent??'-')
+    +' plan='+(q('#account-list .acct.on .r3')?.textContent??'-')
+    +' pill='+(q('#egress-pill-text')?.textContent??'-')
+    +' stats='+[q('#stat-threads')?.textContent,q('#stat-approvals')?.textContent,q('#stat-sync')?.textContent].join('|')
+    +' foot='+box(foot)
+    +' footInAside='+(footOk?'yes':'NO')
+    +' footGap='+(foot&&aside?Math.round(aside.getBoundingClientRect().bottom-foot.getBoundingClientRect().bottom):-1)
+    +' navs='+navs.map(n=>Math.round(n.getBoundingClientRect().height)+(n.getBoundingClientRect().bottom<=aside.getBoundingClientRect().bottom+0.5?'v':'X')).join(',')
+    +' msgs='+document.querySelectorAll('#messages .turn').length
+    +' days='+document.querySelectorAll('#messages .day').length
     +' gap='+gap
     +' imgs='+imgs.join(',')
-    +' imgW='+(document.querySelector('#messages img')?Math.round(document.querySelector('#messages img').getBoundingClientRect().width):-1)
-    +' dialog='+(document.querySelector('dialog[open]')?.id??'none')
-    +' lightbox='+(!document.getElementById('lightbox').hidden)
-    +' jump='+(!document.getElementById('jump-latest').hidden)
-    +' glow='+(document.querySelector('.account.selected')?.textContent.trim().replace(/\s+/g,' ')??'none')
-    +'\n  threads='+threads.join(' ; ')
-    +'\n  accounts='+accounts.join(' ; ')
-    +'\n  hint='+(document.getElementById('send-hint').textContent||'-')
-    +'\n  btn='+(document.getElementById('btn-send').textContent||'-')
+    +' imgW='+(card?Math.round(card.getBoundingClientRect().width):-1)
+    +' bubW='+(bub?Math.round(bub.getBoundingClientRect().width):-1)
+    +' dialog='+(q('dialog[open]')?.id??'none')
+    +' ths='+document.querySelectorAll('#thread-list .th').length
+    +' arch='+document.querySelectorAll('#thread-list .th.archive').length
+    +' listScroll='+Math.round(q('#thread-list')?.scrollHeight??0)+'/'+Math.round(q('#thread-list')?.clientHeight??0)
+    +'\n  rows='+rows.join(' ; ')
+    +'\n  avatarTitle='+(q('#avatar-src')?.textContent??'-')
   });
 })();"#;

@@ -15,6 +15,23 @@ use crate::net::egress::EgressSpec;
 use crate::store::db::MediaItem;
 
 /// 同账号串行、不同账号并行的锁（对应旧实现的 `lock_muse_turn`）。
+/// 审批专用的按账号锁：审批是独立的一条 Noise 连接，**不能**去抢「发送/刷新会话」
+/// 那把 turn 锁，否则一开审批面板会把会话列表刷成「账号正在这一轮对话里」。
+pub fn account_approval_lock(account_id: &str) -> Arc<AsyncMutex<()>> {
+  static LOCKS: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+  let key = account_id.trim().to_ascii_lowercase();
+  let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+  let mut guard = match map.lock() {
+    Ok(g) => g,
+    Err(poisoned) => poisoned.into_inner(),
+  };
+  Arc::clone(
+    guard
+      .entry(key)
+      .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+  )
+}
+
 pub fn account_turn_lock(account_id: &str) -> Arc<AsyncMutex<()>> {
   static LOCKS: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
   let key = account_id.trim().to_ascii_lowercase();
@@ -65,6 +82,16 @@ impl AccountSession {
 
   pub fn egress_label(&self) -> &'static str {
     self.egress_label
+  }
+
+  /// 解密后的 cookie 头（额度取证 / 隐藏 WebView 注入要用）。
+  pub fn cookie_ref(&self) -> &str {
+    &self.cookie
+  }
+
+  /// 这个账号的出口（None = 直连）。
+  pub fn proxy_url(&self) -> Option<&Url> {
+    self.proxy.as_ref()
   }
 
   /// 这条会话是否在直连（没有出口）。
@@ -128,7 +155,7 @@ impl AccountSession {
   ///
   /// 和发送共用同一把账号锁：一条账号同时只开一条 Noise 连接（否则网关会把其中一条
   /// 踢掉，表现为「列表拉取失败 / 回复收不全」）。发送中不等待，直接告诉 UI 稍后再来。
-  pub async fn sessions(&self) -> Result<Vec<super::threads::SessionInfo>, String> {
+  pub async fn sessions(&self) -> Result<super::threads::SessionPage, String> {
     let lock = account_turn_lock(&self.account_id);
     let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
       .await
@@ -137,9 +164,80 @@ impl AccountSession {
       super::threads::fetch_sessions(&self.account_id, self.proxy_ref(), &self.cookie).await;
     drop(guard);
     match &result {
-      Ok(rows) => eprintln!("[muse-threads] 上游会话 {} 条", rows.len()),
+      Ok(page) => eprintln!(
+        "[muse-threads] 上游会话 {} 条（truncated={}）",
+        page.sessions.len(),
+        page.truncated
+      ),
       Err(err) => eprintln!("[muse-threads] 拉取会话列表失败: {err}"),
     }
+    result
+  }
+
+  /// 补拉一个上游会话的历史（含迟到的图片/视频成片）。
+  ///
+  /// 和发送共用账号锁：发送中不抢连接，直接返回「稍后再来」。
+  pub async fn history(
+    &self,
+    session_id: &str,
+    limit: usize,
+  ) -> Result<Vec<super::legacy::HistoryMessage>, String> {
+    let lock = account_turn_lock(&self.account_id);
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
+      .await
+      .map_err(|_| "账号正在这一轮对话里，等回复结束再同步历史".to_string())?;
+    let proxy = self.proxy_ref();
+    let client = super::http::build_protocol_http_client(proxy, 30)?;
+    let result = super::legacy::fetch_history_messages(
+      &client,
+      &self.account_id,
+      proxy,
+      &self.cookie,
+      session_id,
+      limit,
+    )
+    .await;
+    drop(guard);
+    result
+  }
+
+  /// 上游当前的待审批列表（和发送共用账号锁：一条账号同时只开一条 Noise 连接）。
+  pub async fn pending_approvals(
+    &self,
+  ) -> Result<Vec<super::types::DirectApprovalRequest>, String> {
+    let lock = account_approval_lock(&self.account_id);
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
+      .await
+      .map_err(|_| "上一次审批还在进行，稍后重试".to_string())?;
+    let result =
+      super::approvals::fetch_pending(&self.account_id, self.proxy_ref(), &self.cookie).await;
+    drop(guard);
+    result
+  }
+
+  /// 把审批决定回包给上游（真拜访 `/approvals/{id}/decide`）。
+  pub async fn decide_approval(
+    &self,
+    approval_id: &str,
+    decision: &str,
+    message_revision: Option<i64>,
+    always_scope: Option<&str>,
+  ) -> Result<super::approvals::DecisionResult, String> {
+    let lock = account_approval_lock(&self.account_id);
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
+      .await
+      .map_err(|_| "上一次审批还在进行，稍后重试".to_string())?;
+    let result = super::approvals::decide(
+      &self.account_id,
+      self.proxy_ref(),
+      &self.cookie,
+      approval_id,
+      decision,
+      message_revision,
+      always_scope,
+    )
+    .await;
+    drop(guard);
     result
   }
 

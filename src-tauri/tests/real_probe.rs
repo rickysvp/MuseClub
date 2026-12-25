@@ -112,3 +112,218 @@ fn real_send_probe() {
   // 只做统计，不打印 cookie 内容。
   let _ = store.list_accounts();
 }
+
+/// 打印指定账号前几个会话的 `/chat/history` 原文，用来确认「异步视频消息」长什么样。
+///   cargo test --test real_probe real_history_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_history_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let account = accounts
+    .iter()
+    .find(|a| a.cookie_fingerprint.is_some())
+    .expect("没有已登录的账号");
+  let cookie = store
+    .cookie(&account.id)
+    .expect("read cookie")
+    .expect("cookie empty");
+  let proxy = account
+    .proxy_url
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|u| url::Url::parse(u).expect("proxy url"));
+  let spec = match proxy.clone() {
+    Some(p) => EgressSpec {
+      proxy: Some(p),
+      sticky: true,
+      adapter: "probe",
+    },
+    None => EgressSpec::direct(),
+  };
+  let session = AccountSession::new(account.id.clone(), cookie.clone(), spec);
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  rt.block_on(async {
+    let page = session.sessions().await.expect("sessions");
+    println!("[hist] 会话 {} 条", page.sessions.len());
+    let client =
+      muse_manager_lib::muse::http::build_protocol_http_client(proxy.as_ref(), 25).expect("client");
+    for s in page.sessions.iter().take(3) {
+      println!(
+        "\n[hist] ===== {} | {} | updated={:?} =====",
+        s.id, s.title, s.updated_at
+      );
+      match muse_manager_lib::muse::legacy::fetch_chat_history_raw(
+        &client,
+        &account.id,
+        proxy.as_ref(),
+        &cookie,
+        &s.id,
+        12,
+      )
+      .await
+      {
+        Ok(v) => {
+          let txt = serde_json::to_string_pretty(&v).unwrap_or_default();
+          println!("[hist] 原始长度 {} 字节", txt.len());
+          let path = format!("/tmp/hist-{}.json", &s.id[..8]);
+          let _ = std::fs::write(&path, &txt);
+          println!("[hist] 已写入 {path}");
+        }
+        Err(e) => println!("[hist] 失败: {e}"),
+      }
+    }
+  });
+}
+
+/// 直接从沙箱拉一个文件（视频成片只有这条路拿得到）。
+///   cargo test --test real_probe real_fetch_file -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_fetch_file() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let account = accounts
+    .iter()
+    .find(|a| a.cookie_fingerprint.is_some())
+    .expect("没有已登录的账号");
+  let cookie = store
+    .cookie(&account.id)
+    .expect("read cookie")
+    .expect("cookie empty");
+  let proxy = account
+    .proxy_url
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|u| url::Url::parse(u).expect("proxy url"));
+  let path = std::env::var("PROBE_FILE").expect("PROBE_FILE");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  rt.block_on(async {
+    let client =
+      muse_manager_lib::muse::http::build_protocol_http_client(proxy.as_ref(), 25).expect("client");
+    let started = std::time::Instant::now();
+    match muse_manager_lib::muse::legacy::download_sandbox_file(
+      &client,
+      &account.id,
+      proxy.as_ref(),
+      &cookie,
+      &path,
+      80 * 1024 * 1024,
+    )
+    .await
+    {
+      Ok((bytes, mime)) => {
+        println!(
+          "[file] OK {} 字节 mime={:?} {:?}",
+          bytes.len(),
+          mime,
+          started.elapsed()
+        );
+        let _ = std::fs::write("/tmp/muse-video.mp4", &bytes);
+      }
+      Err(e) => println!("[file] 失败: {e}  {:?}", started.elapsed()),
+    }
+  });
+}
+
+/// 端到端验证「补拉历史 → 落盘媒体 → 写库」这条链：
+/// 用真实账号把指定会话的历史同步进本机库，再看库里是否出现带视频的消息。
+///   PROBE_SESSION=67e0ad07-571f-4bd3-b865-84925dbe5904 \
+///   cargo test --offline --test real_probe real_sync_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_sync_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let account = accounts
+    .iter()
+    .find(|a| a.cookie_fingerprint.is_some())
+    .expect("没有已登录的账号");
+  let account_id = account.id.clone();
+  let cookie = store
+    .cookie(&account_id)
+    .expect("read cookie")
+    .expect("cookie empty");
+  let proxy = account
+    .proxy_url
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|u| url::Url::parse(u).expect("proxy url"));
+  let spec = match proxy.clone() {
+    Some(p) => EgressSpec {
+      proxy: Some(p),
+      sticky: true,
+      adapter: "probe",
+    },
+    None => EgressSpec::direct(),
+  };
+  let session = AccountSession::new(account_id.clone(), cookie, spec);
+  let thread = std::env::var("PROBE_SESSION").expect("PROBE_SESSION");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  let msgs = rt
+    .block_on(async { session.history(&thread, 40).await })
+    .expect("history");
+  println!("[sync] 上游消息 {} 条", msgs.len());
+  let mut with_media = 0usize;
+  for m in &msgs {
+    let media = if m.media.is_empty() {
+      Vec::new()
+    } else {
+      rt.block_on(async { session.persist_media(&dir, &m.media).await })
+    };
+    let kept: Vec<_> = media.iter().filter(|i| i.path.is_some()).cloned().collect();
+    if !kept.is_empty() {
+      with_media += 1;
+      println!(
+        "[sync] {} 媒体 {} 条: {:?}",
+        &m.id[..m.id.len().min(8)],
+        kept.len(),
+        kept.iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+      );
+    }
+    if m.text.trim().is_empty() && kept.is_empty() {
+      continue;
+    }
+    if m.created_at_ms <= 0 {
+      continue;
+    }
+    let id = format!("up:{}", m.id);
+    store
+      .upsert_upstream_message(
+        &id,
+        &account_id,
+        &thread,
+        &m.role,
+        &m.text,
+        Some(&kept),
+        m.created_at_ms,
+      )
+      .expect("upsert");
+  }
+  println!("[sync] 带媒体的消息 {with_media} 条");
+  let after = store
+    .list_messages(&account_id, &thread, 200)
+    .expect("list");
+  println!("[sync] 库里现在 {} 条", after.len());
+  for m in after.iter().rev().take(6) {
+    println!(
+      "[sync] {} {} media={:?} {}",
+      m.role,
+      m.id,
+      m.media.as_ref().map(|v| v.len()).unwrap_or(0),
+      m.content.chars().take(30).collect::<String>()
+    );
+  }
+}

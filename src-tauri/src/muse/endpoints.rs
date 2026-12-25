@@ -9,9 +9,6 @@ pub const MUSE_ORIGIN: &str = "https://muse.ai";
 /// Noise WebSocket 网关（`fetch_gateway_creds` 会返回更精确的地址，这里只是兜底）。
 pub const DEFAULT_MUSE_NOISE_WS: &str = "wss://hatch.metaaivm.com/v1/noise";
 
-/// 订阅额度接口的 server action id（HTML 里扫出来的兜底值）。
-pub const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
-
 /// Noise 握手模式串。
 pub const NOISE_PATTERN: &str = "Noise_XX_25519_AESGCM_SHA256";
 

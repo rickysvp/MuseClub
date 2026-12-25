@@ -11,9 +11,7 @@
 )]
 
 use crate::muse::creds;
-use crate::muse::endpoints::{
-  DEFAULT_MUSE_NOISE_WS, DEFAULT_MUSE_SUB_ACTION_ID, MUSE_ORIGIN, NOISE_PATTERN,
-};
+use crate::muse::endpoints::{DEFAULT_MUSE_NOISE_WS, MUSE_ORIGIN, NOISE_PATTERN};
 use crate::muse::http::{
   build_fresh_protocol_http_client, build_protocol_http_client, classify_media_kind,
   evict_protocol_http_client, fetch_media_as_data_url, format_reqwest_error,
@@ -28,6 +26,23 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// 上游推送审批类事件（`approvals.snapshot` 等）时敲一下应用层。
+///
+/// 事件本身只是「有变化」的信号，真正的待办以 `GET /approvals` 为准；
+/// 这里只负责通知，不在流式过程中另开一条 Noise 连接（网关会踢掉旧连接）。
+static APPROVAL_HOOK: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// 注册审批事件回调（lib.rs 在启动时装一次；重复装忽略）。
+pub fn set_approval_hook(hook: Arc<dyn Fn() + Send + Sync>) {
+  let _ = APPROVAL_HOOK.set(hook);
+}
+
+fn poke_approvals() {
+  if let Some(hook) = APPROVAL_HOOK.get() {
+    hook();
+  }
+}
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -264,6 +279,11 @@ pub fn resolve_noise_ws_url(gateway_url: &str) -> url::Url {
   url::Url::parse(DEFAULT_MUSE_NOISE_WS).unwrap()
 }
 
+/// 给额度取证用的同一套头（JSON 视角，POST server action 时用）。
+pub(crate) fn muse_headers_for_quota(cookie_header: &str) -> reqwest::header::HeaderMap {
+  muse_headers(cookie_header)
+}
+
 fn muse_headers(cookie_header: &str) -> reqwest::header::HeaderMap {
   let mut h = reqwest::header::HeaderMap::new();
   if let Ok(v) = reqwest::header::HeaderValue::from_str(cookie_header) {
@@ -303,6 +323,11 @@ fn muse_headers(cookie_header: &str) -> reqwest::header::HeaderMap {
   h.insert(
     reqwest::header::HeaderName::from_static("sec-fetch-dest"),
     reqwest::header::HeaderValue::from_static("empty"),
+  );
+  // 带上这个，上游的额度文案就跟着界面走中文（否则返回 "Free plan" / "5% used"）。
+  h.insert(
+    reqwest::header::ACCEPT_LANGUAGE,
+    reqwest::header::HeaderValue::from_static("zh-CN,zh;q=0.9"),
   );
   h
 }
@@ -583,6 +608,142 @@ pub(crate) fn parse_muse_subscription_response(
   None
 }
 
+/// 从任意一段文本里抠订阅额度：先尝试逐行 JSON，再解 RSC 的 `self.__next_f.push([1,"…"])`
+/// 字符串块，最后退化成「找出包住 percentUsed / topupBalance 的 JSON 对象」。
+/// 页面的 HTML、RSC 载荷、脚本 chunk 都能喂进来。
+pub(crate) fn extract_muse_subscription_from_text(
+  text: &str,
+) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+  if let Some(found) = parse_muse_subscription_response(text) {
+    return Some(found);
+  }
+
+  let mut joined = String::with_capacity(text.len());
+  for chunk in rsc_string_chunks(text) {
+    joined.push_str(&chunk);
+    joined.push('\n');
+  }
+  if !joined.is_empty() {
+    if let Some(found) = parse_muse_subscription_response(&joined) {
+      return Some(found);
+    }
+    if let Some(found) = scan_quota_objects(&joined) {
+      return Some(found);
+    }
+  }
+  scan_quota_objects(text)
+}
+
+/// 解出所有 `self.__next_f.push([1,"…"])` 里的字符串（JSON 反序列化即完成反转义）。
+fn rsc_string_chunks(text: &str) -> Vec<String> {
+  const NEEDLE: &str = "__next_f.push([";
+  let mut out = Vec::new();
+  let bytes = text.as_bytes();
+  let mut cursor = 0usize;
+  while let Some(rel) = text[cursor..].find(NEEDLE) {
+    let mut i = cursor + rel + NEEDLE.len();
+    // 跳过 `1,`
+    while i < bytes.len() && bytes[i] != b'"' {
+      if bytes[i] == b']' {
+        break;
+      }
+      i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'"' {
+      cursor = i;
+      continue;
+    }
+    let start = i;
+    i += 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+      let b = bytes[i];
+      if escaped {
+        escaped = false;
+      } else if b == b'\\' {
+        escaped = true;
+      } else if b == b'"' {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    if i <= start || i > bytes.len() {
+      break;
+    }
+    if let Ok(value) = serde_json::from_str::<String>(&text[start..i]) {
+      if !value.is_empty() {
+        out.push(value);
+      }
+    }
+    cursor = i;
+  }
+  out
+}
+
+/// 兜底：定位 `"percentUsed"` / `"topupBalance"` / `"quotaStatus"` 所在的 JSON 对象，
+/// 向左右扩到配平的 `{}` 再交给 `find_muse_sub_in_value`。
+fn scan_quota_objects(text: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+  const NEEDLES: [&str; 4] = [
+    "\"percentUsed\"",
+    "\"topupBalance\"",
+    "\"quotaStatus\"",
+    "\"usageRowValueLabel\"",
+  ];
+  let bytes = text.as_bytes();
+  for needle in NEEDLES {
+    let mut from = 0usize;
+    while let Some(rel) = text[from..].find(needle) {
+      let pos = from + rel;
+      from = pos + needle.len();
+      // 向左找开始的花括号（跳过字符串内的花括号：这里用配平计数近似，足够健壮）
+      let mut depth = 0i32;
+      let mut left = None;
+      let mut i = pos;
+      while i > 0 {
+        i -= 1;
+        match bytes[i] {
+          b'}' => depth += 1,
+          b'{' => {
+            if depth == 0 {
+              left = Some(i);
+              break;
+            }
+            depth -= 1;
+          }
+          _ => {}
+        }
+      }
+      let Some(start) = left else { continue };
+      // 向右配平
+      let mut depth = 0i32;
+      let mut end = None;
+      let mut j = start;
+      while j < bytes.len() {
+        match bytes[j] {
+          b'{' => depth += 1,
+          b'}' => {
+            depth -= 1;
+            if depth == 0 {
+              end = Some(j + 1);
+              break;
+            }
+          }
+          _ => {}
+        }
+        j += 1;
+      }
+      let Some(stop) = end else { continue };
+      if let Ok(val) = serde_json::from_str::<Value>(&text[start..stop]) {
+        if let Some(found) = find_muse_sub_in_value(&val, 0) {
+          return Some(found);
+        }
+      }
+    }
+  }
+  None
+}
+
 fn extract_muse_sub_action_id_from_script(js: &str) -> Option<String> {
   let needle = "fetchSubscriptionAction";
   let pos = js.find(needle)?;
@@ -669,10 +830,27 @@ async fn post_muse_sub_action(
     .await
     .ok()?;
   if !resp.status().is_success() {
+    eprintln!(
+      "[muse-quota] Next-Action={action_id} HTTP {}，拿不到额度",
+      resp.status().as_u16()
+    );
     return None;
   }
   let body = resp.text().await.ok()?;
-  parse_muse_subscription_response(&body)
+  let parsed = parse_muse_subscription_response(&body);
+  // 额度是「上游给什么显示什么」的东西：把这次要到的原文规模记一笔，
+  // 拿不到时能从日志里看出是「上游没给」还是「请求没通」。
+  let verdict = match &parsed {
+    Some((Some(text), _, _)) => format!("quota_text={text}"),
+    Some((None, Some(pct), _)) => format!("used_percent={pct}"),
+    Some((None, None, _)) => "上游返回了订阅段但没有额度字段".to_string(),
+    None => "上游返回里没有订阅段".to_string(),
+  };
+  eprintln!(
+    "[muse-quota] Next-Action={action_id} body={}B → {verdict}",
+    body.len()
+  );
+  parsed
 }
 
 pub async fn fetch_account_status(
@@ -680,28 +858,40 @@ pub async fn fetch_account_status(
   cookie_header: &str,
 ) -> ProtocolOutcome<MuseAccountStatus> {
   match auth_check(proxy_url, cookie_header).await {
-    ProtocolOutcome::NeedsAuth(msg) => return ProtocolOutcome::NeedsAuth(msg),
-    ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
-    ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}
+    ProtocolOutcome::NeedsAuth(msg) => {
+      eprintln!("[muse-status] auth_check → NeedsAuth: {msg}");
+      return ProtocolOutcome::NeedsAuth(msg);
+    }
+    ProtocolOutcome::FallbackWebView(msg) => {
+      eprintln!("[muse-status] auth_check → FallbackWebView: {msg}");
+      return ProtocolOutcome::FallbackWebView(msg);
+    }
+    ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {
+      eprintln!("[muse-status] auth_check → ok，去取订阅 server action")
+    }
   }
   let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
+    eprintln!("[muse-status] 建客户端失败（出口不可用），额度置空");
     return ProtocolOutcome::Ok(MuseAccountStatus {
       quota_text: None,
       quota_percent: None,
       quota_detail: None,
     });
   };
-  let action_id = MUSE_SUB_ACTION_ID
+  // 一律现抓 action id：写死的那串上游早换成 409，白送两次往返。
+  let cached = MUSE_SUB_ACTION_ID
     .get_or_init(|| Mutex::new(None))
     .lock()
     .ok()
-    .and_then(|g| g.clone())
-    .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string());
+    .and_then(|g| g.clone());
 
-  let mut parsed = post_muse_sub_action(&client, cookie_header, &action_id).await;
+  let mut parsed = match cached.as_deref() {
+    Some(id) => post_muse_sub_action(&client, cookie_header, id).await,
+    None => None,
+  };
   if parsed.is_none() {
     if let Some(fresh_id) = discover_muse_sub_action_id(&client, cookie_header).await {
-      if fresh_id != action_id {
+      if Some(&fresh_id) != cached.as_ref() {
         if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
           *g = Some(fresh_id.clone());
         }
@@ -1718,7 +1908,7 @@ impl MuseNoiseConn {
     None
   }
 
-  async fn fetch_all_pending_approvals(&mut self) -> Vec<DirectApprovalRequest> {
+  pub async fn fetch_all_pending_approvals(&mut self) -> Vec<DirectApprovalRequest> {
     let val = match self
       .unary_json(
         SERVICE_SENTINEL,
@@ -1809,7 +1999,7 @@ impl MuseNoiseConn {
     self.fetch_pending_approval(ignored_ids).await
   }
 
-  async fn decide_approval(
+  pub async fn decide_approval(
     &mut self,
     approval_id: &str,
     raw_decision: &str,
@@ -5080,7 +5270,15 @@ async fn process_muse_event_line(
             return None;
           }
         }
-        eprintln!("[muse-event] ignored non-pending event: {}", ev_name);
+        if ev_low.starts_with("approval") || ev_low.starts_with("permission") {
+          // 上游的审批事件（approvals.snapshot / approvals.updated …）命中这里：
+          // 它是「待办有变化」的信号，把前端叫起来去刷 GET /approvals，
+          // 不要在日志里报成「被忽略的事件」。
+          eprintln!("[muse-event] {} → 通知前端刷新待审批", ev_name);
+          poke_approvals();
+        } else {
+          eprintln!("[muse-event] ignored non-pending event: {}", ev_name);
+        }
       }
       None
     }
@@ -6347,6 +6545,361 @@ where
   Ok(resolved_count)
 }
 
+/// 直接读取一个上游会话的聊天历史（`GET /chat/history`）。
+///
+/// 与发送链路共用同一个 Noise 通道和出口；返回 `result` 下的原样 JSON，
+/// 供上层做「补拉历史」——Muse 的视频生成是异步的，成片消息往往在我们
+/// 的流式通道关闭之后才落到历史里，只靠流式事件是看不到的。
+pub async fn fetch_chat_history_raw(
+  client: &reqwest::Client,
+  account_uuid: &str,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  session_id: &str,
+  limit: usize,
+) -> Result<Value, String> {
+  let mut conn: MuseNoiseConn =
+    match connect_muse_noise(client, account_uuid, proxy_url, cookie_header).await {
+      ProtocolOutcome::Ok(conn) => conn,
+      ProtocolOutcome::NeedsAuth(msg) => return Err(msg),
+      ProtocolOutcome::FallbackWebView(msg) => return Err(msg),
+      ProtocolOutcome::NeedsApproval { .. } => return Err("历史读取返回了审批态".to_string()),
+    };
+  let path = muse_history_path_with_limit(Some(session_id), limit.clamp(1, 200));
+  let (status, val) = conn
+    .unary_json(SERVICE_DAEMON, "GET", &path, &[], Duration::from_secs(20))
+    .await?;
+  if !(200..300).contains(&status) {
+    let detail = format_muse_fs_error_detail(&val);
+    return Err(if detail.is_empty() {
+      format!("读取历史失败 (HTTP {status})")
+    } else {
+      format!("读取历史失败 (HTTP {status}): {detail}")
+    });
+  }
+  unwrap_muse_api_result(&val).cloned()
+}
+
+/// 从上游沙箱取一个文件（`sandbox://workspace/...` / `/fs/raw/...` 都行）。
+///
+/// Muse 生成的视频/图片只存在于会话沙箱里，公网 `variants.original` 域名是
+/// 每台 VM 一次性下发的（常常 DNS 都解析不到），只有走 Noise 通道的
+/// `fs/raw` 才拿得到。同步历史时用它把成片落盘。
+pub async fn download_sandbox_file(
+  client: &reqwest::Client,
+  account_uuid: &str,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  raw_path: &str,
+  max_bytes: usize,
+) -> Result<(Vec<u8>, Option<String>), String> {
+  let mut conn: MuseNoiseConn =
+    match connect_muse_noise(client, account_uuid, proxy_url, cookie_header).await {
+      ProtocolOutcome::Ok(conn) => conn,
+      ProtocolOutcome::NeedsAuth(msg) => return Err(msg),
+      ProtocolOutcome::FallbackWebView(msg) => return Err(msg),
+      ProtocolOutcome::NeedsApproval { .. } => return Err("取文件返回了审批态".to_string()),
+    };
+  conn
+    .fetch_daemon_file_bytes(raw_path, max_bytes, false)
+    .await
+    .ok_or_else(|| format!("沙箱取文件失败: {raw_path}"))
+}
+
+/// 补拉历史时使用的一条消息（已把附件就地取成 data URL）。
+#[derive(Debug, Clone)]
+pub struct HistoryMessage {
+  pub id: String,
+  pub role: String,
+  pub text: String,
+  pub created_at_ms: i64,
+  pub media: Vec<GroupMediaAttachment>,
+}
+
+/// 一条历史附件定义：`(kind, 路径或URL, mime, 名字, 字节数)`。
+type HistoryAttachment = (String, String, Option<String>, Option<String>, Option<u64>);
+
+/// 把一个历史事件里的附件定义收集出来。
+fn history_event_attachments(event: &Value) -> Vec<HistoryAttachment> {
+  let mut out: Vec<HistoryAttachment> = Vec::new();
+  let mut seen: HashSet<String> = HashSet::new();
+  let mut push =
+    |kind: &str, uri: &str, mime: Option<&str>, name: Option<&str>, size: Option<u64>| {
+      let uri = uri.trim();
+      let uri = uri
+        .strip_prefix("sandbox://")
+        .map(|rest| format!("sandbox://{rest}"))
+        .unwrap_or_else(|| uri.to_string());
+      let uri = uri.split(')').next().unwrap_or(&uri).trim().to_string();
+      if uri.is_empty() || !seen.insert(uri.clone()) {
+        return;
+      }
+      out.push((
+        kind.to_string(),
+        uri,
+        mime.map(ToString::to_string),
+        name.map(ToString::to_string),
+        size,
+      ));
+    };
+
+  let data = event.get("payload").and_then(|p| p.get("data"));
+  if let Some(data) = data {
+    for (key, kind) in [
+      ("videos", "video"),
+      ("images", "image"),
+      ("audios", "audio"),
+      ("audio", "audio"),
+      ("files", "file"),
+      ("attachments", "file"),
+    ] {
+      if let Some(arr) = data.get(key).and_then(|v| v.as_array()) {
+        for item in arr {
+          let path = item
+            .get("path")
+            .or_else(|| item.get("uri"))
+            .or_else(|| item.get("url"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .or_else(|| {
+              item
+                .get("variants")
+                .and_then(|v| v.get("original"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+            });
+          let Some(path) = path else { continue };
+          let mime = item
+            .get("mime")
+            .or_else(|| item.get("mime_type"))
+            .and_then(|v| v.as_str());
+          let name = item
+            .get("label")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str());
+          let size = item
+            .get("byte_len")
+            .or_else(|| item.get("size_bytes"))
+            .and_then(|v| v.as_u64());
+          push(kind, &path, mime, name, size);
+        }
+      }
+    }
+    // 兜底：文本里的 markdown 链接（沙箱相对路径常出现在 fallback_text 里）。
+    if let Some(fallback) = data.get("fallback_text").and_then(|v| v.as_str()) {
+      for cand in collect_markdown_relative_daemon_images(fallback) {
+        if let MuseMediaSource::DaemonPath(ref rel) = cand.source {
+          let uri = format!("sandbox://{rel}");
+          push(
+            &cand.kind,
+            &uri,
+            cand.mime_type.as_deref(),
+            cand.name.as_deref(),
+            None,
+          );
+        }
+      }
+    }
+  }
+
+  if let Some(res) = event.get("resources").and_then(|v| v.as_array()) {
+    for item in res {
+      let uri = item
+        .get("uri")
+        .or_else(|| item.get("url"))
+        .and_then(|v| v.as_str());
+      let Some(uri) = uri else { continue };
+      let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("file");
+      push(
+        kind,
+        uri,
+        item.get("mime_type").and_then(|v| v.as_str()),
+        item.get("label").and_then(|v| v.as_str()),
+        None,
+      );
+    }
+  }
+  out
+}
+
+/// 直接读一个上游会话的历史，并把附件就地落成 data URL。
+///
+/// Muse 的视频生成是异步的：成片消息在我们流式通道关掉之后才进历史，
+/// 只有这条路能把「迟到的图片/视频」拿回来。
+pub async fn fetch_history_messages(
+  client: &reqwest::Client,
+  account_uuid: &str,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  session_id: &str,
+  limit: usize,
+) -> Result<Vec<HistoryMessage>, String> {
+  let mut conn: MuseNoiseConn =
+    match connect_muse_noise(client, account_uuid, proxy_url, cookie_header).await {
+      ProtocolOutcome::Ok(conn) => conn,
+      ProtocolOutcome::NeedsAuth(msg) => return Err(msg),
+      ProtocolOutcome::FallbackWebView(msg) => return Err(msg),
+      ProtocolOutcome::NeedsApproval { .. } => return Err("历史读取返回了审批态".to_string()),
+    };
+  let path = muse_history_path_with_limit(Some(session_id), limit.clamp(1, 200));
+  let (status, val) = conn
+    .unary_json(SERVICE_DAEMON, "GET", &path, &[], Duration::from_secs(25))
+    .await?;
+  if !(200..300).contains(&status) {
+    let detail = format_muse_fs_error_detail(&val);
+    return Err(if detail.is_empty() {
+      format!("读取历史失败 (HTTP {status})")
+    } else {
+      format!("读取历史失败 (HTTP {status}): {detail}")
+    });
+  }
+  let root = unwrap_muse_api_result(&val)?;
+  let events = root
+    .get("chat_events")
+    .and_then(|v| v.as_array())
+    .cloned()
+    .unwrap_or_default();
+
+  // 同一 message_id 会有多条事件（delta 增量），按 id 合并：文本取最长的，附件取并集。
+  let mut order: Vec<String> = Vec::new();
+  let mut merged: HashMap<String, HistoryMessage> = HashMap::new();
+  let mut media_seen: HashMap<String, HashSet<String>> = HashMap::new();
+
+  for event in &events {
+    let role = event
+      .get("role")
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .to_string();
+    if role != "user" && role != "assistant" {
+      continue;
+    }
+    let seq = event.get("seq").and_then(|v| v.as_i64()).unwrap_or(0);
+    let id = event
+      .get("message_id")
+      .and_then(|v| v.as_str())
+      .filter(|s| !s.is_empty())
+      .map(ToString::to_string)
+      .unwrap_or_else(|| format!("seq-{seq}"));
+    let text = event
+      .get("display_text")
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .trim()
+      .to_string();
+    let ts = event
+      .get("occurred_at_ms")
+      .or_else(|| event.get("display_text_updated_at_ms"))
+      .and_then(|v| v.as_i64())
+      .unwrap_or(0);
+
+    let defs = history_event_attachments(event);
+
+    if text.is_empty() && defs.is_empty() {
+      continue;
+    }
+
+    let mut media: Vec<GroupMediaAttachment> = Vec::new();
+    for (kind, raw_path, mime_hint, name, size_hint) in defs.into_iter().take(4) {
+      let is_sandbox = raw_path.starts_with("sandbox://") || raw_path.starts_with("/fs/");
+      if is_sandbox {
+        let max_bytes = if kind == "image" {
+          12 * 1024 * 1024
+        } else {
+          40 * 1024 * 1024
+        };
+        let Some((bytes, detected)) = conn
+          .fetch_daemon_file_bytes(&raw_path, max_bytes, false)
+          .await
+        else {
+          eprintln!("[muse-history] 附件取不到: {raw_path}");
+          continue;
+        };
+        let mime = mime_hint
+          .clone()
+          .or(detected)
+          .or_else(|| infer_mime_from_ext(&raw_path).map(ToString::to_string))
+          .unwrap_or_else(|| "application/octet-stream".to_string());
+        let seg = raw_path
+          .split('?')
+          .next()
+          .and_then(|s| s.rsplit('/').next())
+          .filter(|s| !s.is_empty())
+          .map(ToString::to_string);
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        media.push(GroupMediaAttachment {
+          kind: classify_media_kind(&raw_path, Some(&mime), name.as_deref()).to_string(),
+          url: format!("data:{mime};base64,{b64}"),
+          mime_type: Some(mime),
+          name: name.clone().or(seg),
+          local_path: None,
+          text_preview: None,
+          size_bytes: Some(size_hint.unwrap_or(bytes.len() as u64)),
+          sync_blob_sha256: None,
+        });
+      } else if raw_path.starts_with("http") {
+        // 每台 VM 的公网域名常常解析不到，只有沙箱路径可靠；留着 URL 但只在图片时试取。
+        let host_ok = !raw_path.contains(".metaaivm.com");
+        if !host_ok {
+          continue;
+        }
+        media.push(GroupMediaAttachment {
+          kind: if kind.is_empty() {
+            "file".to_string()
+          } else {
+            kind
+          },
+          url: raw_path,
+          mime_type: mime_hint,
+          name,
+          local_path: None,
+          text_preview: None,
+          size_bytes: size_hint,
+          sync_blob_sha256: None,
+        });
+      }
+    }
+
+    let entry = merged.entry(id.clone()).or_insert_with(|| {
+      order.push(id.clone());
+      media_seen.insert(id.clone(), HashSet::new());
+      HistoryMessage {
+        id: id.clone(),
+        role: role.clone(),
+        text: text.clone(),
+        created_at_ms: ts,
+        media: Vec::new(),
+      }
+    });
+    if text.chars().count() > entry.text.chars().count() {
+      entry.text = text;
+    }
+    if ts > entry.created_at_ms {
+      entry.created_at_ms = ts;
+    }
+    let keys = media_seen.get_mut(&id).expect("media_seen");
+    for item in media {
+      // 同一段 data URL 长度 + 前缀相同即可视为同一条附件（不比对全量 base64）。
+      let key = if item.url.starts_with("data:") {
+        item.url.chars().take(160).collect::<String>() + &item.url.len().to_string()
+      } else {
+        item.url.clone()
+      };
+      if keys.insert(key) {
+        entry.media.push(item);
+      }
+    }
+  }
+
+  let mut list: Vec<HistoryMessage> = order
+    .into_iter()
+    .filter_map(|id| merged.remove(&id))
+    .collect();
+  list.sort_by_key(|m| m.created_at_ms);
+  Ok(list)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -6386,6 +6939,22 @@ mod tests {
       DEFAULT_MUSE_NOISE_WS
     );
     assert_eq!(resolve_noise_ws_url("").as_str(), DEFAULT_MUSE_NOISE_WS);
+  }
+
+  #[test]
+  fn parse_live_free_subscription_body() {
+    // 线上真实响应（FREE 计划，percentUsed 是整数而不是小数）。
+    let body = r#"0:{"a":"$@1","q":"","i":false}
+1:{"success":true,"subscription":{"subscriptionType":"FREE","tier":{"tierId":"hatch_free","name":"Muse Free","tierCode":"HATCH_FREE","isPaid":false,"rank":0},"usage":{"state":"METERED","percentUsed":5,"resetsAt":1798567440,"quotaStatus":"SUFFICIENT"},"statusSubtitle":"Weekly limit resets on Dec 29","usageRowLabel":"Free plan","usageRowValueLabel":"5% used","usageRowFooter":null,"billingSubtitle":null,"topupBalance":40000000,"topupTotal":40000000,"topupRowLabel":"Additional tokens","topupRowValueLabel":"0% used (1B tokens left)","topupEligible":true,"isEligibleToPurchase":null,"entryPointCtaLabel":"Upgrade","managementActions":{"primaryCta":null,"managementRows":[]},"complimentaryRedeemPage":null,"complimentaryOffer":null,"agreement":null}}"#;
+    let got = extract_muse_subscription_from_text(body).expect("live body should parse");
+    let (text_value, rem, detail) = got;
+    println!(
+      "value={text_value:?} rem={rem:?} used={:?} label={:?} extra={:?}",
+      detail.plan_used_percent, detail.plan_label, detail.extra_value
+    );
+    assert_eq!(detail.plan_used_percent, Some(5));
+    assert_eq!(rem, Some(95));
+    assert_eq!(detail.extra_used_percent, Some(0));
   }
 
   #[test]
