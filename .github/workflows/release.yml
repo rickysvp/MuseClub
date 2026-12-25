@@ -46,7 +46,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Muse Club v__VERSION__"
           releaseBody: |
-            下载 `Muse Club___VERSION___aarch64.dmg`，拖进「应用程序」即可。
+            下载 `Muse.Club___VERSION___aarch64.dmg`（文件名里的点是 GitHub 把空格转义了），拖进「应用程序」即可。
 
             - 只支持 Apple Silicon（arm64）macOS 13+
             - 未做 Apple 公证（ad-hoc 签名），首次打开请右键 →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」
