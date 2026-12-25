@@ -1,0 +1,20 @@
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 6e53e2b..551c582 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -77,3 +77,15 @@ tauri-runtime = "=2.12.3"
+ webview2-com = "0.39"
+ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry"] }
+ wry = { version = "=0.57.2", default-features = false }
++
++# ---- 构建产物瘦身（2026-12-18 磁盘优化）----
++# 原 debug 产物体积 5.8GB，主要为全量调试符号 + 依赖重复符号 + incremental 缓存。
++[profile.dev]
++debug = "line-tables-only"   # 只保留文件名+行号，砍掉类型与变量调试信息，仍可断点定位
++incremental = true
++
++[profile.dev.package."*"]
++debug = false                # 第三方依赖完全不带调试信息（体积大头），可在调试时 step over
++
++[profile.release]
++debug = false
