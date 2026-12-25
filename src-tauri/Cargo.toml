@@ -1,6 +1,6 @@
 [package]
 name = "muse-manager"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Muse 多账号桌面管理器"
@@ -60,12 +60,20 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "block2",
 ] }
 
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+debug = false
 
 # http-range 只有 `protocol-asset`（asset 协议，前端 convertFileSrc 用）才需要。
 # 本机 cargo 拉不动 crates.io（代理不通、离线可编），所以把 4.8KB 的源码 vendor 进来。

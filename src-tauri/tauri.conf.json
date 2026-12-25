@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MuseManager",
-  "version": "0.0.1",
+  "productName": "Muse Club",
+  "version": "0.1.0",
   "identifier": "com.rickylau.musemanager",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,17 +14,17 @@
     "windows": [
       {
         "label": "main",
-        "title": "Muse Manager",
-        "width": 1040,
-        "height": 720,
-        "minWidth": 900,
-        "minHeight": 600,
+        "title": "Muse Club",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 1024,
+        "minHeight": 680,
         "center": true,
         "resizable": true,
         "fullscreen": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "backgroundColor": "#0b0b0c"
+        "transparent": true
       }
     ],
     "security": {
@@ -32,7 +32,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPDATA/media/**"
+          "$APPDATA/media/**",
+          "$APPDATA/avatars/**"
         ]
       }
     }
@@ -42,7 +43,7 @@
     "targets": [
       "dmg"
     ],
-    "shortDescription": "Muse 多账号桌面管理器",
+    "shortDescription": "Muse Club — 多账号桌面客户端",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
