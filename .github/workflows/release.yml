@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   macos:
-    # macos-14 是 Apple Silicon，和本地打包出来的 arm64 一致
-    runs-on: macos-14
+    # macos-15 是 Apple Silicon，和本地打包出来的 arm64 一致
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
