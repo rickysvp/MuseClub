@@ -63,6 +63,7 @@ pub async fn decide(
   message_revision: Option<i64>,
   always_scope: Option<&str>,
 ) -> Result<DecisionResult, String> {
+  let started = std::time::Instant::now();
   let mut conn = connect(account_uuid, proxy_url, cookie_header).await?;
   let (status, body) = conn
     .decide_approval(
@@ -75,8 +76,12 @@ pub async fn decide(
     .await?;
   let ok = (200..300).contains(&status) || matches!(status, 404 | 409 | 410);
   eprintln!(
-    "[muse-approval] decide aid={} decision={} HTTP {} ok={}",
-    approval_id, decision, status, ok
+    "[muse-approval] decide aid={} decision={} HTTP {} ok={} 用时 {}ms",
+    approval_id,
+    decision,
+    status,
+    ok,
+    started.elapsed().as_millis()
   );
   Ok(DecisionResult {
     ok,

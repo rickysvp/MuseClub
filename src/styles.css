@@ -1228,6 +1228,101 @@ body {
   word-break: break-word;
 }
 
+/* ── toast：点完就要看得见结果，不等网络 ─────────────────────── */
+
+.toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  width: 300px;
+  padding: 10px 12px 10px 10px;
+  border-radius: var(--r-card);
+  background: color-mix(in oklab, var(--panel-2) 94%, transparent);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.46);
+  backdrop-filter: blur(14px);
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 170ms var(--ease),
+    transform 170ms var(--ease);
+}
+
+.toast.in {
+  opacity: 1;
+  transform: none;
+}
+
+.toast-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  display: grid;
+  place-items: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.toast-body {
+  min-width: 0;
+}
+
+.toast-title {
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.toast-detail {
+  margin-top: 2px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.toast.ok .toast-icon {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.toast.err .toast-icon {
+  color: var(--danger);
+}
+
+.toast.err .toast-title {
+  color: var(--danger);
+}
+
+.toast.pending .toast-icon {
+  color: var(--ink-2);
+  animation: toastPulse 1.05s var(--ease) infinite;
+}
+
+@keyframes toastPulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
 .sline.err {
   color: var(--down);
 }

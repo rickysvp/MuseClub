@@ -53,6 +53,7 @@ const jumpEl = $<HTMLButtonElement>("#jump-latest");
 const promptEl = $<HTMLTextAreaElement>("#prompt");
 const sendBtn = $<HTMLButtonElement>("#btn-send");
 const statusEl = $<HTMLDivElement>("#status-line");
+const toastStackEl = $<HTMLDivElement>("#toast-stack");
 const roBarEl = $<HTMLDivElement>("#ro-bar");
 const roReasonEl = $<HTMLSpanElement>("#ro-reason");
 const roGoBtn = $<HTMLButtonElement>("#btn-ro-go");
@@ -1160,6 +1161,49 @@ function clearHint(): void {
   statusEl.hidden = true;
 }
 
+// ---------------------------------------------------------------- toast
+
+type ToastKind = "pending" | "ok" | "err";
+
+let liveToast: HTMLElement | null = null;
+/// 会话级"正在回包"的序号：回包结束了就别再让慢握手提示顶掉结果。
+let deciding = 0;
+let liveToastTimer: number | null = null;
+
+/**
+ * 右下角一条会变的提示：网络动作先给"在进行"，回包后当场改成"成功/失败"。
+ * 同一时刻只留一条，免得连着点几下堆成一堵墙。
+ */
+function toast(kind: ToastKind, title: string, detail?: string): void {
+  if (!liveToast) {
+    liveToast = el("div", "toast");
+    toastStackEl.append(liveToast);
+  }
+  const node = liveToast;
+  node.className = `toast ${kind}`;
+  const body = el("div", "toast-body");
+  body.append(el("div", "toast-title", title));
+  if (detail) body.append(el("div", "toast-detail", detail));
+  node.replaceChildren(
+    el("span", "toast-icon", kind === "ok" ? "✓" : kind === "err" ? "!" : "…"),
+    body,
+  );
+  node.classList.remove("in");
+  void node.offsetWidth;
+  node.classList.add("in");
+  if (liveToastTimer !== null) window.clearTimeout(liveToastTimer);
+  liveToastTimer = window.setTimeout(
+    () => {
+      node.classList.remove("in");
+      liveToastTimer = window.setTimeout(() => {
+        node.remove();
+        liveToast = null;
+      }, 200);
+    },
+    kind === "pending" ? 30_000 : kind === "err" ? 12_000 : 6_000,
+  );
+}
+
 let editingId: string | null = null;
 
 function setBusy(dialog: HTMLDialogElement, busy: boolean): void {
@@ -1582,6 +1626,16 @@ function approvalOptions(req: ApprovalRequest): {
   };
 }
 
+/** 上游的 scope 是协议键（destination_domain / entity…），界面上得是中文。 */
+function scopeLabel(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  if (key === "destination_domain") return "仅这次访问的域名";
+  if (key === "entity") return "仅这个对象";
+  if (key === "session" || key === "allow_session") return "本次会话";
+  if (key === "task" || key === "turn") return "本次任务";
+  return key.includes("_") ? "上游给的范围" : raw.trim();
+}
+
 function renderApproval(): void {
   const req = approvals[0];
   if (!req) {
@@ -1606,8 +1660,8 @@ function renderApproval(): void {
     }),
   );
   if (req.allowAlwaysScope) {
-    const scope = el("li", "", "作用域");
-    scope.append(el("span", "scope", req.allowAlwaysScope));
+    const scope = el("li", "", "范围");
+    scope.append(el("span", "scope", scopeLabel(req.allowAlwaysScope)));
     approvalListEl.append(scope);
   }
 
@@ -1628,6 +1682,16 @@ function renderApproval(): void {
   if (!approvalDialog.open) approvalDialog.showModal();
 }
 
+/** 回包失败时把这条审批放回队首，卡片重新弹出来让人再点一次。 */
+function restoreApproval(req: ApprovalRequest): void {
+  approvals = [
+    req,
+    ...approvals.filter((a) => a.approvalId !== req.approvalId),
+  ];
+  paintStats();
+  renderApproval();
+}
+
 async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
   const req = approvals[0];
   const account = selectedAccount();
@@ -1644,7 +1708,24 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
     approvalErrorEl.textContent = "上游这次没给这个选项。";
     return;
   }
-  setBusy(approvalDialog, true);
+  const verb = kind === "deny" ? "已拒绝" : "已授权";
+  const name = req.displayHint?.trim() || "这条请求";
+
+  // 点完立刻收卡：回包要重新和上游握手（几秒），不能让按了没反应。
+  approvals = approvals.slice(1);
+  approvalDialog.close();
+  if (approvals.length > 0) renderApproval();
+  paintStats();
+  deciding += 1;
+  const token = deciding;
+  toast("pending", `${verb}「${name}」`, "正在回包给上游，通常几秒…");
+  // 握手慢的时候要让人知道"还在走"，不是卡死了。
+  window.setTimeout(() => {
+    if (deciding === token) {
+      toast("pending", `${verb}「${name}」`, "上游握手较慢，还在等回包…");
+    }
+  }, 3_000);
+
   try {
     const res = await api.approvalDecide(
       account.id,
@@ -1653,20 +1734,23 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
       req.messageRevision ?? null,
       req.allowAlwaysScope ?? null,
     );
-    approvals = approvals.slice(1);
-    approvalDialog.close();
-    hint(
-      res.ok
-        ? `已回包上游：${decision}（HTTP ${res.status}）`
-        : `上游拒绝了这次回包（HTTP ${res.status}）`,
-    );
-    if (approvals.length > 0) renderApproval();
-    renderChat();
+    if (res.ok) {
+      toast("ok", `${verb}已生效`, "上游已接受这次决定。");
+      // 顺手复查待办：真的从上游消失了才算数。
+      void refreshApprovals(account.id);
+    } else {
+      toast(
+        "err",
+        `${verb}可能没生效`,
+        `上游回 HTTP ${res.status}：${res.message || "未给出原因"}`,
+      );
+      restoreApproval(req);
+    }
   } catch (err) {
-    approvalErrorEl.hidden = false;
-    approvalErrorEl.textContent = String(err);
+    toast("err", `${verb}没发出去`, String(err));
+    restoreApproval(req);
   } finally {
-    setBusy(approvalDialog, false);
+    deciding += 1;
   }
 }
 

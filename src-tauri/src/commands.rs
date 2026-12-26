@@ -539,14 +539,18 @@ pub async fn approval_decide(
   always_scope: Option<String>,
 ) -> Result<ApprovalDecision, String> {
   let session = state.registry.session(&account_id)?;
-  let res = session
-    .decide_approval(
+  // 回包要重建 Noise 通道，偶尔会卡住；给个总时限，别让界面永远停在"回包中"。
+  let res = tokio::time::timeout(
+    std::time::Duration::from_secs(25),
+    session.decide_approval(
       &approval_id,
       &decision,
       message_revision,
       always_scope.as_deref(),
-    )
-    .await?;
+    ),
+  )
+  .await
+  .map_err(|_| "上游 25 秒没有回包，这次决定可能没送到；稍后重试".to_string())??;
   Ok(ApprovalDecision {
     ok: res.ok,
     status: res.status,

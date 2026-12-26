@@ -215,6 +215,22 @@ impl AccountSession {
     result
   }
 
+  /// 后台轮询专用：通道被别人占着就立刻放弃，绝不排队等——
+  /// 否则它会把用户点「允许」的那次回包饿在后面，卡片要等十几秒。
+  pub async fn pending_approvals_nowait(
+    &self,
+  ) -> Result<Option<Vec<super::types::DirectApprovalRequest>>, String> {
+    let lock = account_approval_lock(&self.account_id);
+    let guard = match lock.try_lock_owned() {
+      Ok(guard) => guard,
+      Err(_) => return Ok(None),
+    };
+    let result =
+      super::approvals::fetch_pending(&self.account_id, self.proxy_ref(), &self.cookie).await;
+    drop(guard);
+    result.map(Some)
+  }
+
   /// 把审批决定回包给上游（真拜访 `/approvals/{id}/decide`）。
   pub async fn decide_approval(
     &self,
@@ -224,9 +240,20 @@ impl AccountSession {
     always_scope: Option<&str>,
   ) -> Result<super::approvals::DecisionResult, String> {
     let lock = account_approval_lock(&self.account_id);
-    let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock_owned())
-      .await
-      .map_err(|_| "上一次审批还在进行，稍后重试".to_string())?;
+    // 用户点的是"允许"，比后台轮询优先：通道被占就等它让出来（最多 12s），
+    // 不要三秒就回一句"稍后重试"——那会让人以为授权失败。
+    let guard = {
+      let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+      loop {
+        match lock.clone().try_lock_owned() {
+          Ok(guard) => break guard,
+          Err(_) if tokio::time::Instant::now() < deadline => {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+          }
+          Err(_) => return Err("审批通道一直被占用，这次决定没发出去".to_string()),
+        }
+      }
+    };
     let result = super::approvals::decide(
       &self.account_id,
       self.proxy_ref(),
