@@ -6550,6 +6550,44 @@ where
 /// 与发送链路共用同一个 Noise 通道和出口；返回 `result` 下的原样 JSON，
 /// 供上层做「补拉历史」——Muse 的视频生成是异步的，成片消息往往在我们
 /// 的流式通道关闭之后才落到历史里，只靠流式事件是看不到的。
+/// 把 `/api/session/list` 的原文原样返回（探针用：判断上游有没有「群聊」这种会话形态）。
+pub async fn fetch_sessions_debug(
+  account_uuid: &str,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+) -> Result<String, String> {
+  let client = super::http::build_protocol_http_client(proxy_url, 20)?;
+  let mut conn = match connect_muse_noise(&client, account_uuid, proxy_url, cookie_header).await {
+    ProtocolOutcome::Ok(conn) => conn,
+    ProtocolOutcome::NeedsAuth(msg) => return Err(msg),
+    ProtocolOutcome::FallbackWebView(msg) => return Err(msg),
+    ProtocolOutcome::NeedsApproval { .. } => return Err("连网关时返回了审批态".to_string()),
+  };
+  let mut all: Vec<Value> = Vec::new();
+  for (view, extra) in [("active", "&view=active"), ("archived", "&view=archived")] {
+    let path = format!("/api/session/list?include_peer_sidechats=true{extra}");
+    match conn
+      .unary_json(SERVICE_DAEMON, "GET", &path, &[], Duration::from_secs(15))
+      .await
+    {
+      Ok((status, val)) if (200..300).contains(&status) => {
+        let root = val.get("result").cloned().unwrap_or(val);
+        if let Some(rows) = root
+          .get("sessions")
+          .or_else(|| root.get("data").and_then(|d| d.get("sessions")))
+          .and_then(|v| v.as_array())
+        {
+          all.extend(rows.iter().cloned());
+        }
+        eprintln!("[sessions] view={view} 累计 {} 条", all.len());
+      }
+      Ok((status, val)) => eprintln!("[sessions] view={view} HTTP {status}: {val}"),
+      Err(err) => eprintln!("[sessions] view={view} err {err}"),
+    }
+  }
+  serde_json::to_string_pretty(&serde_json::json!({ "sessions": all })).map_err(|e| e.to_string())
+}
+
 pub async fn fetch_chat_history_raw(
   client: &reqwest::Client,
   account_uuid: &str,

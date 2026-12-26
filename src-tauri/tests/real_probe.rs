@@ -368,3 +368,61 @@ fn real_approvals_probe() {
     }
   }
 }
+
+/// 把上游 /api/session/list 原文落盘，用来判断有没有「群聊/多参与者」这种会话。
+///   cargo test --offline --test real_probe real_sessions_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_sessions_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  for account in accounts.iter().filter(|a| a.cookie_fingerprint.is_some()) {
+    let cookie = store.cookie(&account.id).expect("cookie").expect("empty");
+    let proxy = account
+      .proxy_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(|u| url::Url::parse(u).expect("proxy"));
+    let sid = &account.id[..8];
+    println!("\n[sessions] ===== 账号 {sid} =====");
+    let res = rt.block_on(muse_manager_lib::muse::legacy::fetch_sessions_debug(
+      &account.id,
+      proxy.as_ref(),
+      &cookie,
+    ));
+    match res {
+      Ok(raw) => {
+        let path = format!("/tmp/sessions-{sid}.json");
+        std::fs::write(&path, &raw).expect("write");
+        println!("[sessions] 原文 {} 字节 → {path}", raw.len());
+        let rows = serde_json::from_str::<serde_json::Value>(&raw)
+          .ok()
+          .and_then(|v| {
+            v.get("sessions")
+              .or_else(|| v.get("data").and_then(|d| d.get("sessions")))
+              .and_then(|s| s.as_array().cloned())
+          })
+          .unwrap_or_default();
+        println!("[sessions] 会话 {} 条", rows.len());
+        for row in rows.iter().take(6) {
+          let keys: Vec<&str> = row
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+          println!(
+            "[sessions] title={:?} kind={:?}",
+            row.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            row.get("chat_kind").and_then(|v| v.as_str()).unwrap_or("?")
+          );
+          println!("[sessions]   keys={keys:?}");
+        }
+      }
+      Err(e) => println!("[sessions] 失败: {e}"),
+    }
+  }
+}
