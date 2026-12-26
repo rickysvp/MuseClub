@@ -1,6 +1,6 @@
 [package]
 name = "muse-manager"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "Muse 多账号桌面管理器"

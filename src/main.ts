@@ -1168,6 +1168,8 @@ type ToastKind = "pending" | "ok" | "err";
 let liveToast: HTMLElement | null = null;
 /// 会话级"正在回包"的序号：回包结束了就别再让慢握手提示顶掉结果。
 let deciding = 0;
+/// dev 自检注入的那条示例审批：上游没有它，别让后台轮询把它冲掉。
+let demoPinned = false;
 let liveToastTimer: number | null = null;
 
 /**
@@ -1643,8 +1645,10 @@ function renderApproval(): void {
     return;
   }
   approvalTitleEl.textContent = req.displayHint?.trim() || "Muse 请求权限";
+  // 只有一条时别留一个空胶囊在那儿。
   approvalCountEl.textContent =
     approvals.length > 1 ? `${approvals.length} 条待处理` : "";
+  approvalCountEl.hidden = approvals.length <= 1;
   const lines = req.summary
     .split("\n")
     .map((line) => line.trim())
@@ -1708,6 +1712,7 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
     approvalErrorEl.textContent = "上游这次没给这个选项。";
     return;
   }
+  demoPinned = false;
   const verb = kind === "deny" ? "已拒绝" : "已授权";
   const name = req.displayHint?.trim() || "这条请求";
 
@@ -1765,7 +1770,7 @@ async function refreshApprovals(id: string): Promise<void> {
       const res = await api.approvalList(id);
       if (state.selectedId !== id) return;
       if (res.error && /还在进行/.test(res.error) && attempt < 2) continue;
-      approvals = res.approvals;
+      approvals = demoPinned ? [...approvals, ...res.approvals] : res.approvals;
       if (res.error) console.error("approval_list", res.error);
       paintStats();
       if (approvals.length > 0) {
@@ -2472,6 +2477,7 @@ window.__mmShowApproval = (kind: string) => {
     ],
   };
   if (kind === "demo") {
+    demoPinned = true;
     approvals = [demo, ...approvals];
     renderApproval();
     return;
