@@ -17,8 +17,8 @@ use crate::muse::http::{
   evict_protocol_http_client, fetch_media_as_data_url, format_reqwest_error,
 };
 use crate::muse::types::{
-  DirectApprovalOption, DirectApprovalRequest, DirectUploadAttachment, GroupMediaAttachment,
-  ProtocolOutcome, ProtocolReply, QuotaDetail, SubmissionCheckpoint,
+  ChatWidget, DirectApprovalOption, DirectApprovalRequest, DirectUploadAttachment,
+  GroupMediaAttachment, ProtocolOutcome, ProtocolReply, QuotaDetail, SubmissionCheckpoint,
 };
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
@@ -6614,6 +6614,79 @@ pub struct HistoryMessage {
   pub text: String,
   pub created_at_ms: i64,
   pub media: Vec<GroupMediaAttachment>,
+  /// 消息里内嵌的交互卡（确认/选项按钮）。
+  pub widgets: Vec<ChatWidget>,
+}
+
+/// 上游 `payload.widgets[]` → 客户端要渲染的交互卡。
+fn parse_chat_widgets(event: &Value) -> Vec<ChatWidget> {
+  let payload = event.get("payload").unwrap_or(event);
+  let Some(arr) = payload.get("widgets").and_then(|v| v.as_array()) else {
+    return Vec::new();
+  };
+  let mut out: Vec<ChatWidget> = Vec::new();
+  for w in arr {
+    let id = w
+      .get("widget_id")
+      .or_else(|| w.get("id"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .to_string();
+    if id.is_empty() {
+      continue;
+    }
+    let kind = w
+      .get("kind")
+      .and_then(|v| v.as_str())
+      .unwrap_or("option")
+      .to_string();
+    let options: Vec<String> = w
+      .get("data")
+      .and_then(|d| d.get("options"))
+      .and_then(|v| v.as_array())
+      .map(|a| {
+        a.iter()
+          .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+          .filter(|s| !s.is_empty())
+          .collect()
+      })
+      .unwrap_or_default();
+    let text = w
+      .get("display_text")
+      .or_else(|| w.get("reply_to_text"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .trim()
+      .to_string();
+    out.push(ChatWidget {
+      id,
+      kind,
+      options,
+      text,
+    });
+  }
+  out
+}
+
+/// 去掉正文里的 `[[hatch_widget:widget-…]]` 占位符（卡片由 `widgets` 单独渲染）。
+fn strip_widget_markers(text: &str) -> String {
+  if !text.contains("[[hatch_widget:") {
+    return text.to_string();
+  }
+  let mut out = String::with_capacity(text.len());
+  let mut rest = text;
+  while let Some(start) = rest.find("[[hatch_widget:") {
+    out.push_str(&rest[..start]);
+    match rest[start..].find("]]") {
+      Some(end) => rest = &rest[start + end + 2..],
+      None => {
+        rest = "";
+        break;
+      }
+    }
+  }
+  out.push_str(rest);
+  out.trim().to_string()
 }
 
 /// 一条历史附件定义：`(kind, 路径或URL, mime, 名字, 字节数)`。
@@ -6781,12 +6854,12 @@ pub async fn fetch_history_messages(
       .filter(|s| !s.is_empty())
       .map(ToString::to_string)
       .unwrap_or_else(|| format!("seq-{seq}"));
-    let text = event
-      .get("display_text")
-      .and_then(|v| v.as_str())
-      .unwrap_or("")
-      .trim()
-      .to_string();
+    let text = strip_widget_markers(
+      event
+        .get("display_text")
+        .and_then(|v| v.as_str())
+        .unwrap_or(""),
+    );
     let ts = event
       .get("occurred_at_ms")
       .or_else(|| event.get("display_text_updated_at_ms"))
@@ -6794,8 +6867,9 @@ pub async fn fetch_history_messages(
       .unwrap_or(0);
 
     let defs = history_event_attachments(event);
+    let widgets = parse_chat_widgets(event);
 
-    if text.is_empty() && defs.is_empty() {
+    if text.is_empty() && defs.is_empty() && widgets.is_empty() {
       continue;
     }
 
@@ -6870,6 +6944,7 @@ pub async fn fetch_history_messages(
         text: text.clone(),
         created_at_ms: ts,
         media: Vec::new(),
+        widgets: Vec::new(),
       }
     });
     if text.chars().count() > entry.text.chars().count() {
@@ -6877,6 +6952,11 @@ pub async fn fetch_history_messages(
     }
     if ts > entry.created_at_ms {
       entry.created_at_ms = ts;
+    }
+    for w in widgets {
+      if !entry.widgets.iter().any(|x| x.id == w.id) {
+        entry.widgets.push(w);
+      }
     }
     let keys = media_seen.get_mut(&id).expect("media_seen");
     for item in media {

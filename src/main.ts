@@ -6,6 +6,7 @@ import {
   type Account,
   type ApprovalRequest,
   type AuthState,
+  type ChatWidget,
   type MediaItem,
   type Message,
   type PermissionStatus,
@@ -519,6 +520,39 @@ function renderToolbar(account: Account): void {
 // ---------------------------------------------------------------- 聊天
 
 /** 把正文塞进气泡：认 ``` 代码块，其余按段落纯文本走。 */
+/** 上游把卡片位置写成 `[[hatch_widget:widget-…]]` 占位，正文里不显示它。 */
+function stripWidgetMarkers(text: string): string {
+  return text
+    .replace(/\[\[hatch_widget:[^\]]*\]\]/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** 消息里的选项卡：点一下就按那个选项发一条。 */
+function widgetNode(widgets: ChatWidget[]): HTMLElement {
+  const box = el("div", "chips");
+  for (const widget of widgets) {
+    if (widget.text && widget.options.length === 0) {
+      box.append(el("div", "chips-title", widget.text));
+      continue;
+    }
+    for (const option of widget.options) {
+      const chip = el("button", "chip", option);
+      chip.type = "button";
+      chip.title = option;
+      chip.addEventListener("click", () => {
+        if (state.sending) return;
+        promptEl.value = option;
+        autosize();
+        promptEl.focus();
+        void send();
+      });
+      box.append(chip);
+    }
+  }
+  return box;
+}
+
 function fillBody(target: HTMLElement, text: string): void {
   const parts = text.split("```");
   target.replaceChildren();
@@ -654,7 +688,9 @@ function mediaNodes(items: MediaItem[]): HTMLElement[] {
 }
 
 function messageNode(msg: Message, alias: string): HTMLElement {
-  const { role, content: text, media } = msg;
+  const { role, media } = msg;
+  const text = stripWidgetMarkers(msg.content ?? "");
+  const widgets = msg.widgets ?? [];
   const createdAt = msg.createdAt;
   const hasMedia = Boolean(media && media.length > 0);
 
@@ -694,6 +730,7 @@ function messageNode(msg: Message, alias: string): HTMLElement {
   fillBody(body, text);
   wrap.append(head, body);
   if (hasMedia) wrap.append(...mediaNodes(media ?? []));
+  if (widgets.length > 0) wrap.append(widgetNode(widgets));
   return wrap;
 }
 
@@ -1724,6 +1761,11 @@ function wireEvents(): void {
     renderApproval();
   });
   void events.onApprovalsChanged(() => {
+    const id = state.selectedId;
+    if (id) void refreshApprovals(id);
+  });
+  // 从别处切回窗口也问一次：审批是「现在就需要你」的东西，不该等下一次事件。
+  window.addEventListener("focus", () => {
     const id = state.selectedId;
     if (id) void refreshApprovals(id);
   });

@@ -165,6 +165,14 @@ impl ChatService {
     let session = self.registry.session(account_id)?;
     let started = std::time::Instant::now();
     let msgs = session.history(&sid, 40).await?;
+    // 本地刚发出去的消息也会进上游历史，别在库里出现两条一模一样的。
+    let local: Vec<(String, String)> = self
+      .history(account_id, Some(&thread))
+      .unwrap_or_default()
+      .into_iter()
+      .filter(|m| !m.id.starts_with("up:"))
+      .map(|m| (m.role.clone(), m.content.trim().to_string()))
+      .collect();
     let mut added = 0usize;
     let mut media_count = 0usize;
     for m in &msgs {
@@ -181,6 +189,12 @@ impl ChatService {
       if m.created_at_ms <= 0 {
         continue;
       }
+      if local
+        .iter()
+        .any(|(role, text)| role == &m.role && text == m.text.trim())
+      {
+        continue;
+      }
       if let Err(err) = self.store.upsert_upstream_message(
         &id,
         account_id,
@@ -188,6 +202,7 @@ impl ChatService {
         &m.role,
         &m.text,
         Some(&media),
+        Some(&m.widgets),
         m.created_at_ms,
       ) {
         eprintln!("[chat] 同步历史落库失败: {err}");

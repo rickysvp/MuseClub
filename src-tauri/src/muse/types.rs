@@ -149,3 +149,20 @@ pub struct ProtocolReply {
 /// 提交检查点回调（上传/发送之间落盘用；Task 0 不接）。
 pub type SubmissionCheckpoint<'a, Receipt> =
   &'a (dyn Fn(Receipt) -> futures_util::future::BoxFuture<'a, Result<(), String>> + Send + Sync);
+
+/// 消息里内嵌的交互卡（上游 `payload.widgets[]`）。
+///
+/// 目前见到的是 `kind="option"`：Muse 把「要发就点一个」这种确认做成若干可选按钮，
+/// 正文里只留一个 `[[hatch_widget:widget-…]]` 占位。客户端要把它渲染成可点的选项，
+/// 不然用户看到的就是一串占位符、也点不了。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatWidget {
+  pub id: String,
+  pub kind: String,
+  #[serde(default)]
+  pub options: Vec<String>,
+  /// 上游给的展示文案（`display_text`），选项为空时当标题用。
+  #[serde(default)]
+  pub text: String,
+}

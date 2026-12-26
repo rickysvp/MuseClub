@@ -34,6 +34,14 @@ export interface MediaItem {
   error?: string;
 }
 
+/** 消息里内嵌的交互卡（`option` = 让用户点一个确认/选项）。 */
+export interface ChatWidget {
+  id: string;
+  kind: string;
+  options: string[];
+  text: string;
+}
+
 export interface Message {
   id: string;
   accountId: string;
@@ -42,6 +50,8 @@ export interface Message {
   content: string;
   /** 老消息没有媒体，是 null/undefined。 */
   media?: MediaItem[] | null;
+  /** 内嵌交互卡（确认/选项卡）。 */
+  widgets?: ChatWidget[] | null;
   createdAt: number;
   /** 投递状态：`pending`（已落库、上游还没接受）/ `sent` / `failed`。 */
   state?: "pending" | "failed" | "sent";

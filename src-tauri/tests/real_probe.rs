@@ -308,6 +308,7 @@ fn real_sync_probe() {
         &m.role,
         &m.text,
         Some(&kept),
+        Some(&m.widgets),
         m.created_at_ms,
       )
       .expect("upsert");
@@ -325,5 +326,45 @@ fn real_sync_probe() {
       m.media.as_ref().map(|v| v.len()).unwrap_or(0),
       m.content.chars().take(30).collect::<String>()
     );
+  }
+}
+
+/// 直接打上游 /approvals：看真实原始返回，判断「没弹」是上游没有还是解析/时机问题。
+///   cargo test --offline --test real_probe real_approvals_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_approvals_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  for account in accounts.iter().filter(|a| a.cookie_fingerprint.is_some()) {
+    let cookie = store.cookie(&account.id).expect("cookie").expect("empty");
+    let proxy = account
+      .proxy_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(|u| url::Url::parse(u).expect("proxy"));
+    println!("\n[approvals] ===== 账号 {} =====", &account.id[..8]);
+    let res = rt.block_on(muse_manager_lib::muse::approvals::fetch_pending(
+      &account.id,
+      proxy.as_ref(),
+      &cookie,
+    ));
+    match res {
+      Ok(list) => {
+        println!("[approvals] 待审批 {} 条", list.len());
+        for r in list {
+          println!(
+            "[approvals] id={} provider={:?} summary={:?} hint={:?}",
+            r.approval_id, r.provider, r.summary, r.display_hint
+          );
+        }
+      }
+      Err(e) => println!("[approvals] 失败: {e}"),
+    }
   }
 }

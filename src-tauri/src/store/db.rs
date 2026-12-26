@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::FieldCipher;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,9 @@ pub struct Message {
   /// 老库/老行是 NULL，读出来就是 None。
   #[serde(default)]
   pub media: Option<Vec<MediaItem>>,
+  /// 消息里内嵌的交互卡（`option` 选项卡）。老行是 NULL。
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub widgets: Option<Vec<crate::muse::types::ChatWidget>>,
   pub created_at: i64,
   /// 投递状态：`pending`（已落库、上游还没接受）/ `sent` / `failed`。
   /// 老行由迁移补成 `sent`——v9 之前没有这个维度，那些行确实发出去过。
@@ -97,6 +100,7 @@ fn normalize_state(state: &str) -> &'static str {
 
 fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
   let media: Option<String> = row.get(6)?;
+  let widgets: Option<String> = row.get(8).unwrap_or(None);
   Ok(Message {
     id: row.get(0)?,
     account_id: row.get(1)?,
@@ -105,6 +109,11 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     content: row.get(4)?,
     // 老行 media 是 NULL；解析失败也不能让整条历史读不出来。
     media: media.and_then(|raw| serde_json::from_str::<Vec<MediaItem>>(&raw).ok()),
+    widgets: widgets.and_then(|raw| {
+      serde_json::from_str::<Vec<crate::muse::types::ChatWidget>>(&raw)
+        .ok()
+        .filter(|v: &Vec<_>| !v.is_empty())
+    }),
     created_at: row.get(5)?,
     state: row.get(7).unwrap_or_else(|_| "sent".to_string()),
   })
@@ -461,6 +470,7 @@ impl Store {
       media: media
         .filter(|items| !items.is_empty())
         .map(|items| items.to_vec()),
+      widgets: None,
       created_at: now_ms(),
       state: normalize_state(state).to_string(),
     };
@@ -497,20 +507,26 @@ impl Store {
     role: &str,
     content: &str,
     media: Option<&[MediaItem]>,
+    widgets: Option<&[crate::muse::types::ChatWidget]>,
     created_at: i64,
   ) -> Result<(), String> {
     let media_json = match media {
       Some(items) if !items.is_empty() => Some(serde_json::to_string(items).map_err(map_err)?),
       _ => None,
     };
+    let widgets_json = match widgets {
+      Some(items) if !items.is_empty() => Some(serde_json::to_string(items).map_err(map_err)?),
+      _ => None,
+    };
     let conn = self.lock();
     conn
       .execute(
-        "INSERT INTO messages (id, account_id, thread_id, role, content, media, created_at, state) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent') \
+        "INSERT INTO messages (id, account_id, thread_id, role, content, media, widgets, created_at, state) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'sent') \
          ON CONFLICT(id) DO UPDATE SET \
            content = excluded.content, \
            media = COALESCE(excluded.media, messages.media), \
+           widgets = COALESCE(excluded.widgets, messages.widgets), \
            created_at = excluded.created_at, \
            state = 'sent'",
         params![
@@ -520,6 +536,7 @@ impl Store {
           role,
           content,
           media_json,
+          widgets_json,
           created_at
         ],
       )
@@ -544,7 +561,7 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, account_id, thread_id, role, content, created_at, media, state \
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state, widgets \
          FROM messages WHERE id = ?1",
       )
       .map_err(map_err)?;
@@ -599,7 +616,7 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, account_id, thread_id, role, content, created_at, media, state FROM messages \
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state, widgets FROM messages \
          WHERE account_id = ?1 ORDER BY created_at DESC LIMIT ?2",
       )
       .map_err(map_err)?;
@@ -633,7 +650,7 @@ impl Store {
     let conn = self.lock();
     let mut stmt = conn
       .prepare(
-        "SELECT id, account_id, thread_id, role, content, created_at, media, state FROM messages \
+        "SELECT id, account_id, thread_id, role, content, created_at, media, state, widgets FROM messages \
          WHERE account_id = ?1 AND thread_id = ?2 ORDER BY created_at ASC LIMIT ?3",
       )
       .map_err(map_err)?;
@@ -791,6 +808,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     // v2：消息带媒体（JSON），账号可暂停。老库就地 ALTER，数据不动。
     add_column_if_missing(conn, "messages", "media", "TEXT")?;
     add_column_if_missing(conn, "accounts", "paused", "INTEGER NOT NULL DEFAULT 0")?;
+  }
+  if version < 5 {
+    // v5：消息带内嵌交互卡（JSON）。老行 NULL，表示那条消息没有卡片。
+    add_column_if_missing(conn, "messages", "widgets", "TEXT")?;
   }
   if version < 4 {
     // v4：消息投递状态。加列幂等，既有行补 `sent`（它们确实发出去过）。
