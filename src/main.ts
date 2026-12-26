@@ -12,7 +12,14 @@ import {
   type PermissionStatus,
   type StatusSnapshot,
 } from "./api";
-import { notify, selectedAccount, state, subscribe, upsertAccount, visibleAccounts } from "./state";
+import {
+  notify,
+  selectedAccount,
+  state,
+  subscribe,
+  upsertAccount,
+  visibleAccounts,
+} from "./state";
 
 const $ = <T extends HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -138,7 +145,9 @@ function dayLabel(ts: number): string {
   const d = new Date(ts);
   const now = new Date();
   const same = (a: Date, b: Date): boolean =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
   // mock 口径：`今天 · 12月24日` / `昨天 · 12月23日` / `12月20日`
   const md = `${d.getMonth() + 1}月${d.getDate()}日`;
   if (same(d, now)) return `今天 · ${md}`;
@@ -155,14 +164,17 @@ function relSync(ts: number | undefined): string {
   if (!ts) return "—";
   const diff = Date.now() - ts;
   if (diff < 45_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.max(1, Math.round(diff / 60_000))} 分钟前`;
+  if (diff < 3_600_000)
+    return `${Math.max(1, Math.round(diff / 60_000))} 分钟前`;
   const d = new Date(ts);
   return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${hhmm(ts)}`;
 }
 
 function formatSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
-  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+  return bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    : `${Math.round(bytes / 1024)} KB`;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -183,7 +195,8 @@ const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 
 function applyTheme(): void {
   const choice = localStorage.getItem(THEME_KEY) ?? "system";
-  const theme = choice === "system" ? (systemDark.matches ? "dark" : "light") : choice;
+  const theme =
+    choice === "system" ? (systemDark.matches ? "dark" : "light") : choice;
   document.documentElement.dataset["theme"] = theme;
 }
 
@@ -209,7 +222,9 @@ function dotNode(item: Account): HTMLElement {
   const dot = el("i", "dot");
   dot.classList.toggle("paused", item.paused);
   dot.classList.toggle("expired", !item.paused && item.authState !== "ok");
-  dot.title = item.paused ? "已暂停（不发消息、不自动刷状态）" : AUTH_LABEL[item.authState];
+  dot.title = item.paused
+    ? "已暂停（不发消息、不自动刷状态）"
+    : AUTH_LABEL[item.authState];
   return dot;
 }
 
@@ -273,7 +288,9 @@ function accountCard(item: Account, selected: boolean): HTMLElement {
   const ip = el("span", "ip", egressIpByAccount.get(item.id) ?? "—");
   ip.title =
     egressErrByAccount.get(item.id) ??
-    (item.proxyUrl ? `出口 ${proxyHost(item.proxyUrl)}` : "直连 · 请求从本机 IP 发出");
+    (item.proxyUrl
+      ? `出口 ${proxyHost(item.proxyUrl)}`
+      : "直连 · 请求从本机 IP 发出");
   const edit = el("a", "ed", "编辑");
   edit.href = "#";
   edit.dataset["act"] = "egress";
@@ -294,7 +311,9 @@ function accountCard(item: Account, selected: boolean): HTMLElement {
 
   card.title = [
     item.alias,
-    item.paused ? "已暂停（不发消息、不自动刷状态）" : AUTH_LABEL[item.authState],
+    item.paused
+      ? "已暂停（不发消息、不自动刷状态）"
+      : AUTH_LABEL[item.authState],
     pct === null ? "额度：上游未给" : `额度：已用 ${pct}%`,
     item.proxyUrl ? `出口 ${proxyHost(item.proxyUrl)}` : "直连：请求走本机 IP",
     item.avatarPath ? "头像：本机真实头像" : "头像：未取到（什么都不画）",
@@ -445,7 +464,9 @@ function renderThreads(): void {
   }
 
   const visible = q
-    ? merged.filter((t) => t.id === current || t.title.toLowerCase().includes(q))
+    ? merged.filter(
+        (t) => t.id === current || t.title.toLowerCase().includes(q),
+      )
     : merged;
 
   const nodes: HTMLElement[] = visible.map((row) => {
@@ -464,8 +485,10 @@ function renderThreads(): void {
     if (row.primary) node.append(el("span", "badge", "主"));
     if (row.isThread) node.append(el("span", "badge", "分支"));
     if (row.archived) node.append(el("span", "badge", "归档"));
-    if (row.unread > 0) node.append(el("span", "unread num", String(row.unread)));
-    else if (row.id === "default" && row.count > 0) node.append(el("span", "badge num", String(row.count)));
+    if (row.unread > 0)
+      node.append(el("span", "unread num", String(row.unread)));
+    else if (row.id === "default" && row.count > 0)
+      node.append(el("span", "badge num", String(row.count)));
     node.addEventListener("click", () => void selectThread(row.id));
     return node;
   });
@@ -474,7 +497,13 @@ function renderThreads(): void {
     nodes.push(el("div", "tip", `上游会话列表拉取失败：${state.threadsError}`));
   }
   if (state.threadsTruncated) {
-    nodes.push(el("div", "tip", "会话没拉全（上游只返回了一部分），点「同步会话」重试。"));
+    nodes.push(
+      el(
+        "div",
+        "tip",
+        "会话没拉全（上游只返回了一部分），点「同步会话」重试。",
+      ),
+    );
   }
   if (visible.length === 0) {
     nodes.push(el("div", "tip", "没有匹配的会话。"));
@@ -509,7 +538,9 @@ function renderToolbar(account: Account): void {
   egressPillEl.title = proxied
     ? `出口：请求走 ${proxyHost(account.proxyUrl ?? "")}（IP ${ip}）`
     : `直连：请求从本机 IP 直接发出，出口 IP ${ip}${
-        egressErrByAccount.get(account.id) ? `（探测：${egressErrByAccount.get(account.id)}）` : ""
+        egressErrByAccount.get(account.id)
+          ? `（探测：${egressErrByAccount.get(account.id)}）`
+          : ""
       }`;
 
   pauseBtn.innerHTML = account.paused ? ICON_PLAY : ICON_PAUSE;
@@ -603,7 +634,8 @@ function mediaNode(item: MediaItem): HTMLElement {
   const holder = el("div", "media-item");
 
   // mock 口径：`name · 659 KB · 1600×1600` 一整行等宽小字
-  const caption = (label: string): HTMLElement => el("div", "imgcap", [label, size].filter(Boolean).join(" · "));
+  const caption = (label: string): HTMLElement =>
+    el("div", "imgcap", [label, size].filter(Boolean).join(" · "));
 
   const card = (): HTMLElement => el("div", "imgcard");
 
@@ -615,7 +647,11 @@ function mediaNode(item: MediaItem): HTMLElement {
     img.loading = "lazy";
     const cap = caption(name || "图片");
     img.addEventListener("load", () => {
-      cap.textContent = [name || "图片", size, `${img.naturalWidth}×${img.naturalHeight}`]
+      cap.textContent = [
+        name || "图片",
+        size,
+        `${img.naturalWidth}×${img.naturalHeight}`,
+      ]
         .filter(Boolean)
         .join(" · ");
       if (pinAfterMediaLoad && stickToBottom) scrollBottom();
@@ -633,8 +669,17 @@ function mediaNode(item: MediaItem): HTMLElement {
     video.preload = "metadata";
     video.playsInline = true;
     video.addEventListener("loadedmetadata", () => {
-      const dur = Number.isFinite(video.duration) ? `${video.duration.toFixed(1)}s` : "";
-      if (dur) holder.querySelector(".imgcap")!.textContent = [name || "视频", size, dur].filter(Boolean).join(" · ");
+      const dur = Number.isFinite(video.duration)
+        ? `${video.duration.toFixed(1)}s`
+        : "";
+      if (dur)
+        holder.querySelector(".imgcap")!.textContent = [
+          name || "视频",
+          size,
+          dur,
+        ]
+          .filter(Boolean)
+          .join(" · ");
       if (pinAfterMediaLoad && stickToBottom) scrollBottom();
     });
     box.append(video);
@@ -678,7 +723,13 @@ function mediaNode(item: MediaItem): HTMLElement {
   }
 
   holder.append(
-    el("span", "media-missing", item.error ? `媒体不可用：${item.error}` : `媒体未缓存${name ? `：${name}` : ""}`),
+    el(
+      "span",
+      "media-missing",
+      item.error
+        ? `媒体不可用：${item.error}`
+        : `媒体未缓存${name ? `：${name}` : ""}`,
+    ),
   );
   return holder;
 }
@@ -725,7 +776,11 @@ function messageNode(msg: Message, alias: string): HTMLElement {
   // assistant：4px 荧光方块 + MUSE（大写、字距）+ 等宽时间一行头，正文不上气泡
   const wrap = el("div", "turn ai");
   const head = el("div", "who");
-  head.append(el("div", "sq"), el("div", "nm", alias), el("div", "tm num", hhmm(createdAt)));
+  head.append(
+    el("div", "sq"),
+    el("div", "nm", alias),
+    el("div", "tm num", hhmm(createdAt)),
+  );
   const body = el("div", "txt");
   fillBody(body, text);
   wrap.append(head, body);
@@ -735,7 +790,11 @@ function messageNode(msg: Message, alias: string): HTMLElement {
 }
 
 /** 流式占位/本地临时消息：只用来渲染，不落库。 */
-function draftMessage(role: "user" | "assistant", content: string, state_?: Message["state"]): Message {
+function draftMessage(
+  role: "user" | "assistant",
+  content: string,
+  state_?: Message["state"],
+): Message {
   return {
     id: `tmp-${Date.now()}`,
     accountId: state.selectedId ?? "",
@@ -778,7 +837,12 @@ let pinAfterMediaLoad = false;
 let stickToBottom = true;
 
 function atBottom(): boolean {
-  return chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight < 120;
+  return (
+    chatScrollEl.scrollHeight -
+      chatScrollEl.scrollTop -
+      chatScrollEl.clientHeight <
+    120
+  );
 }
 
 function scrollBottom(): void {
@@ -805,7 +869,11 @@ function renderChat(): void {
   sendBtn.disabled = ro.on || (!state.sending && paused);
   sendBtn.classList.toggle("stop", state.sending);
   sendBtn.classList.toggle("ro", ro.on);
-  sendBtn.title = ro.on ? "此会话只读" : state.sending ? "停止（Esc）" : "发送（⏎）";
+  sendBtn.title = ro.on
+    ? "此会话只读"
+    : state.sending
+      ? "停止（Esc）"
+      : "发送（⏎）";
 
   // 只读会话：输入框不进可输入态，原因照上游给的原样写在底行。
   const reason = ro.reason ? ro.reason : "上游把这个会话标为只读（view-only）";
@@ -834,7 +902,9 @@ function renderChat(): void {
       ? `回复请到主会话${target === "default" ? "" : `：${mainSessionTitle(target)}`} →`
       : "新建会话 →";
     parentBtn.hidden = target === null;
-    parentBtn.title = target ? `在主会话继续：${mainSessionTitle(target)}` : "在主会话继续";
+    parentBtn.title = target
+      ? `在主会话继续：${mainSessionTitle(target)}`
+      : "在主会话继续";
     newThreadBtn.hidden = target !== null;
   } else {
     parentBtn.hidden = true;
@@ -855,7 +925,10 @@ function renderChat(): void {
   }
 
   if (state.streamingText) {
-    const live = messageNode(draftMessage("assistant", state.streamingText), account.alias);
+    const live = messageNode(
+      draftMessage("assistant", state.streamingText),
+      account.alias,
+    );
     const body = live.querySelector(".txt");
     if (body) body.classList.add("caret");
     nodes.push(live);
@@ -877,7 +950,9 @@ function renderChat(): void {
 function appendDelta(delta: string): void {
   state.streamingText += delta;
   const last = messagesEl.lastElementChild;
-  const body = last?.classList.contains("turn") ? last.querySelector(".txt") : null;
+  const body = last?.classList.contains("turn")
+    ? last.querySelector(".txt")
+    : null;
   if (body) {
     fillBody(body as HTMLElement, state.streamingText);
     body.classList.add("caret");
@@ -1090,13 +1165,15 @@ let editingId: string | null = null;
 function setBusy(dialog: HTMLDialogElement, busy: boolean): void {
   const bar = dialog.querySelector<HTMLElement>(".sheet-progress");
   if (bar) bar.hidden = !busy;
-  for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button")) btn.disabled = busy;
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button"))
+    btn.disabled = busy;
 }
 
 function openLoginSheet(): void {
   loginForm.reset();
   loginErrorEl.hidden = true;
-  loginStatusEl.textContent = "点「开始登录」会弹出一个独立窗口，在里面登录 muse.ai 即可。";
+  loginStatusEl.textContent =
+    "点「开始登录」会弹出一个独立窗口，在里面登录 muse.ai 即可。";
   $<HTMLInputElement>("#l-alias").value = `账号 ${state.accounts.length + 1}`;
   loginGoBtn.disabled = false;
   loginDialog.showModal();
@@ -1105,7 +1182,8 @@ function openLoginSheet(): void {
 
 function openEditSheet(account: Account): void {
   editingId = account.id;
-  $<HTMLHeadingElement>("#edit-title").textContent = `编辑账号 · ${account.alias}`;
+  $<HTMLHeadingElement>("#edit-title").textContent =
+    `编辑账号 · ${account.alias}`;
   $<HTMLInputElement>("#e-alias").value = account.alias;
   $<HTMLInputElement>("#e-proxy").value = account.proxyUrl ?? "";
   $<HTMLTextAreaElement>("#e-cookie").value = "";
@@ -1159,7 +1237,8 @@ async function togglePause(): Promise<void> {
 }
 
 async function removeAccount(account: Account): Promise<void> {
-  if (!window.confirm(`删除账号「${account.alias}」？本地会话历史一并删除。`)) return;
+  if (!window.confirm(`删除账号「${account.alias}」？本地会话历史一并删除。`))
+    return;
   await api.accountRemove(account.id);
   state.accounts = state.accounts.filter((a) => a.id !== account.id);
   if (state.selectedId === account.id) {
@@ -1191,8 +1270,11 @@ function storeQuota(ev: StatusSnapshot): void {
     reset: ev.quotaReset,
     extra: ev.quotaExtra,
   });
-  const dlg = document.getElementById("settings-dialog") as HTMLDialogElement | null;
-  if (dlg?.open && selectedAccount()?.id === ev.accountId) void fillQuotaSheet(false);
+  const dlg = document.getElementById(
+    "settings-dialog",
+  ) as HTMLDialogElement | null;
+  if (dlg?.open && selectedAccount()?.id === ev.accountId)
+    void fillQuotaSheet(false);
 }
 
 /**
@@ -1204,7 +1286,10 @@ async function statusRefreshWithRetry(id: string): Promise<StatusSnapshot> {
     Promise.race([
       api.statusRefresh(id),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`status_refresh 超过 ${ms / 1000}s 没回`)), ms),
+        setTimeout(
+          () => reject(new Error(`status_refresh 超过 ${ms / 1000}s 没回`)),
+          ms,
+        ),
       ),
     ]);
   try {
@@ -1252,7 +1337,8 @@ function refreshQuota(id: string): Promise<void> {
 async function doRefreshQuota(id: string): Promise<void> {
   const account = state.accounts.find((a) => a.id === id);
   if (!account) return;
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleep = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
   // 冷启动第一次大概率跟上位机还没暖好的会话撞上（抛错或空手），退避重试几次，
   // 一律走真值；三次都失败才落到「额度 N/A + 原因」。
   // 冷启动那次真值探测本身要 20~30s（拉页面 + 打订阅 action），所以给足 5 次、
@@ -1260,7 +1346,10 @@ async function doRefreshQuota(id: string): Promise<void> {
   for (let i = 0; i < 5; i += 1) {
     try {
       const ev = await statusRefreshWithRetry(id);
-      const empty = ev.authState === "ok" && ev.quotaPercent === null && ev.quotaText === null;
+      const empty =
+        ev.authState === "ok" &&
+        ev.quotaPercent === null &&
+        ev.quotaText === null;
       if (empty && i < 4) {
         await sleep(1500 + i * 1500);
         continue;
@@ -1369,15 +1458,22 @@ async function fillQuotaSheet(diagnose = true): Promise<void> {
     const report = await api.quotaDiagnose(account.id);
     if (report.hit) {
       usedEl.textContent =
-        report.hit.percent === null ? "上游给了文案" : `${100 - report.hit.percent}%`;
+        report.hit.percent === null
+          ? "上游给了文案"
+          : `${100 - report.hit.percent}%`;
       noteEl.textContent = `来源：${report.hit.source}`;
       attemptsEl.hidden = true;
       return;
     }
     const lines = report.attempts
       .slice(0, 12)
-      .map((a) => `${a.step} ${a.status ?? "ERR"} ${a.bytes}B ${a.url}`.slice(0, 120));
-    attemptsEl.textContent = [`原因：${report.reason ?? "上游没有额度字段"}`, ...lines].join("\n");
+      .map((a) =>
+        `${a.step} ${a.status ?? "ERR"} ${a.bytes}B ${a.url}`.slice(0, 120),
+      );
+    attemptsEl.textContent = [
+      `原因：${report.reason ?? "上游没有额度字段"}`,
+      ...lines,
+    ].join("\n");
   } catch (err) {
     attemptsEl.textContent = String(err);
   }
@@ -1422,13 +1518,16 @@ async function fillAvatarSheet(): Promise<void> {
   avatarSrcEl.textContent = "检测中…";
   try {
     const report = await api.avatarRefresh(account.id);
-    const lines = report.attempts.map((a) =>
-      `${a.step} · ${a.status ?? "ERR"} · ${a.bytes}B · ${a.url || "—"}${a.note ? ` · ${a.note}` : ""}`,
+    const lines = report.attempts.map(
+      (a) =>
+        `${a.step} · ${a.status ?? "ERR"} · ${a.bytes}B · ${a.url || "—"}${a.note ? ` · ${a.note}` : ""}`,
     );
     if (report.path) {
       avatarSrcEl.textContent = report.source ?? "已取到";
       avatarFileEl.textContent = `${report.path} · ${report.bytes}B`;
-      avatarNoteEl.textContent = [report.url ?? "", ...lines.slice(-4)].filter(Boolean).join("\n");
+      avatarNoteEl.textContent = [report.url ?? "", ...lines.slice(-4)]
+        .filter(Boolean)
+        .join("\n");
     } else {
       const a = report.attempts.filter((x) => x.step.startsWith("a")).length;
       const b = report.attempts.filter((x) => x.step.startsWith("b")).length;
@@ -1457,17 +1556,28 @@ async function exportBackup(): Promise<void> {
 
 // ---------------------------------------------------------------- 审批
 
-function approvalOptions(req: ApprovalRequest): { once: string | null; scope: string | null; deny: string | null } {
+function approvalOptions(req: ApprovalRequest): {
+  once: string | null;
+  scope: string | null;
+  deny: string | null;
+} {
   const pick = (keys: string[]): string | null => {
     for (const key of keys) {
-      const hit = req.options?.find((opt) => opt.decision.toLowerCase() === key);
+      const hit = req.options?.find(
+        (opt) => opt.decision.toLowerCase() === key,
+      );
       if (hit) return hit.decision;
     }
     return null;
   };
   return {
     once: pick(["allow_once", "allow", "approve", "approve_once"]),
-    scope: pick(["allow_always", "allow_always_scoped", "allow_session", "allow_for_session"]),
+    scope: pick([
+      "allow_always",
+      "allow_always_scoped",
+      "allow_session",
+      "allow_for_session",
+    ]),
     deny: pick(["deny", "deny_once", "reject", "deny_always"]),
   };
 }
@@ -1479,7 +1589,8 @@ function renderApproval(): void {
     return;
   }
   approvalTitleEl.textContent = req.displayHint?.trim() || "Muse 请求权限";
-  approvalCountEl.textContent = approvals.length > 1 ? `${approvals.length} 条待处理` : "";
+  approvalCountEl.textContent =
+    approvals.length > 1 ? `${approvals.length} 条待处理` : "";
   const lines = req.summary
     .split("\n")
     .map((line) => line.trim())
@@ -1509,7 +1620,9 @@ function renderApproval(): void {
 
   const opts = approvalOptions(req);
   approveScopeBtn.disabled = !opts.scope;
-  approveScopeBtn.title = opts.scope ? "本次会话内不再询问" : "上游这次没有给「本次会话」这个选项";
+  approveScopeBtn.title = opts.scope
+    ? "本次会话内不再询问"
+    : "上游这次没有给「本次会话」这个选项";
   approvalErrorEl.hidden = true;
 
   if (!approvalDialog.open) approvalDialog.showModal();
@@ -1520,7 +1633,12 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
   const account = selectedAccount();
   if (!req || !account) return;
   const opts = approvalOptions(req);
-  const decision = kind === "once" ? (opts.once ?? "allow_once") : kind === "scope" ? opts.scope : (opts.deny ?? "deny");
+  const decision =
+    kind === "once"
+      ? (opts.once ?? "allow_once")
+      : kind === "scope"
+        ? opts.scope
+        : (opts.deny ?? "deny");
   if (!decision) {
     approvalErrorEl.hidden = false;
     approvalErrorEl.textContent = "上游这次没给这个选项。";
@@ -1537,7 +1655,11 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
     );
     approvals = approvals.slice(1);
     approvalDialog.close();
-    hint(res.ok ? `已回包上游：${decision}（HTTP ${res.status}）` : `上游拒绝了这次回包（HTTP ${res.status}）`);
+    hint(
+      res.ok
+        ? `已回包上游：${decision}（HTTP ${res.status}）`
+        : `上游拒绝了这次回包（HTTP ${res.status}）`,
+    );
     if (approvals.length > 0) renderApproval();
     renderChat();
   } catch (err) {
@@ -1550,19 +1672,27 @@ async function decideApproval(kind: "once" | "scope" | "deny"): Promise<void> {
 
 async function refreshApprovals(id: string): Promise<void> {
   if (state.sending) return;
-  try {
-    const res = await api.approvalList(id);
-    if (state.selectedId !== id) return;
-    approvals = res.approvals;
-    if (res.error) console.error("approval_list", res.error);
-    paintStats();
-    if (approvals.length > 0) {
-      renderApproval();
-    } else if (approvalDialog.open) {
-      approvalDialog.close();
+  // 后台每 12s 也会问一次上游，同一账号的审批通道是一条，偶尔撞上"上一次还没完"，
+  // 等一拍再问，别把这种情况当成"没有待审批"。
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0)
+      await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
+    try {
+      const res = await api.approvalList(id);
+      if (state.selectedId !== id) return;
+      if (res.error && /还在进行/.test(res.error) && attempt < 2) continue;
+      approvals = res.approvals;
+      if (res.error) console.error("approval_list", res.error);
+      paintStats();
+      if (approvals.length > 0) {
+        renderApproval();
+      } else if (approvalDialog.open) {
+        approvalDialog.close();
+      }
+      return;
+    } catch (err) {
+      if (attempt === 2) console.error("approval_list failed", err);
     }
-  } catch (err) {
-    console.error("approval_list failed", err);
   }
 }
 
@@ -1685,7 +1815,9 @@ function goMainSession(): void {
   }
   const ro = readOnlyInfo();
   if (ro.on) {
-    console.log(`[fe] go_main_session from=${state.threadId ?? "default"} to=${target}`);
+    console.log(
+      `[fe] go_main_session from=${state.threadId ?? "default"} to=${target}`,
+    );
   }
   hint(`已切到可发会话：${mainSessionTitle(target)}`);
   void selectThread(target);
@@ -1729,9 +1861,7 @@ function wireEvents(): void {
     if (error) {
       // 只读被拒：不弹原始 JSON，只给人话 + 指路。
       hintError(
-        errorKind === "read_only_session"
-          ? `${error}——回复请到主会话`
-          : error,
+        errorKind === "read_only_session" ? `${error}——回复请到主会话` : error,
       );
     } else if (finish) {
       clearHint();
@@ -1757,7 +1887,10 @@ function wireEvents(): void {
     });
   });
   void events.onApprovalNeeded((payload) => {
-    approvals = [payload.approval, ...approvals.filter((a) => a.approvalId !== payload.approval.approvalId)];
+    approvals = [
+      payload.approval,
+      ...approvals.filter((a) => a.approvalId !== payload.approval.approvalId),
+    ];
     renderApproval();
   });
   void events.onApprovalsChanged(() => {
@@ -1798,8 +1931,14 @@ function wireUi(): void {
     ev.preventDefault();
     openLoginSheet();
   });
-  $<HTMLButtonElement>("#btn-login-empty").addEventListener("click", openLoginSheet);
-  $<HTMLButtonElement>("#btn-login-hero").addEventListener("click", openLoginSheet);
+  $<HTMLButtonElement>("#btn-login-empty").addEventListener(
+    "click",
+    openLoginSheet,
+  );
+  $<HTMLButtonElement>("#btn-login-hero").addEventListener(
+    "click",
+    openLoginSheet,
+  );
   $<HTMLButtonElement>("#btn-edit").addEventListener("click", () => {
     const account = selectedAccount();
     if (account) openEditSheet(account);
@@ -1809,10 +1948,15 @@ function wireUi(): void {
     const account = selectedAccount();
     if (account) void refreshStatus(account.id);
   });
-  $<HTMLButtonElement>("#btn-export").addEventListener("click", () => void exportBackup());
+  $<HTMLButtonElement>("#btn-export").addEventListener(
+    "click",
+    () => void exportBackup(),
+  );
   // 账号卡内的「编辑」是随选中卡现建的锚点：用委托，别绑死在某一个节点上。
   accountListEl.addEventListener("click", (ev) => {
-    const hit = (ev.target as HTMLElement).closest<HTMLElement>('[data-act="egress"]');
+    const hit = (ev.target as HTMLElement).closest<HTMLElement>(
+      '[data-act="egress"]',
+    );
     if (!hit) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -1820,7 +1964,10 @@ function wireUi(): void {
     if (account) openEditSheet(account);
   });
   permScreenEl.addEventListener("click", () => void requestPerm("screen"));
-  permAccessEl.addEventListener("click", () => void requestPerm("accessibility"));
+  permAccessEl.addEventListener(
+    "click",
+    () => void requestPerm("accessibility"),
+  );
 
   $<HTMLButtonElement>("#btn-manual").addEventListener("click", () => {
     loginDialog.close();
@@ -1877,7 +2024,8 @@ function wireUi(): void {
         loginGoBtn.disabled = true;
         loginErrorEl.hidden = true;
         const uuid = await api.loginStart(alias);
-        loginStatusEl.textContent = "已打开登录窗口，请在里面完成登录…（每 2 秒检查一次）";
+        loginStatusEl.textContent =
+          "已打开登录窗口，请在里面完成登录…（每 2 秒检查一次）";
         const bar = loginDialog.querySelector<HTMLElement>(".sheet-progress");
         if (bar) bar.hidden = false;
         startLoginPolling(uuid);
@@ -1902,7 +2050,8 @@ function wireUi(): void {
   const openSettings = (): void => {
     void (async () => {
       const s = await api.settingsGet();
-      $<HTMLSelectElement>("#f-theme").value = localStorage.getItem(THEME_KEY) ?? "system";
+      $<HTMLSelectElement>("#f-theme").value =
+        localStorage.getItem(THEME_KEY) ?? "system";
       $<HTMLInputElement>("#f-poll").value = String(s.pollIntervalMinutes);
       $<HTMLInputElement>("#f-concurrency").value = String(s.globalConcurrency);
       $<HTMLInputElement>("#f-allow-direct").checked = s.allowDirect;
@@ -1933,7 +2082,9 @@ function wireUi(): void {
       try {
         await api.settingsSet({
           pollIntervalMinutes: Number($<HTMLInputElement>("#f-poll").value),
-          globalConcurrency: Number($<HTMLInputElement>("#f-concurrency").value),
+          globalConcurrency: Number(
+            $<HTMLInputElement>("#f-concurrency").value,
+          ),
           allowDirect: $<HTMLInputElement>("#f-allow-direct").checked,
         });
         settingsDialog.close();
@@ -1945,9 +2096,15 @@ function wireUi(): void {
     })();
   });
 
-  $<HTMLButtonElement>("#btn-approve-once").addEventListener("click", () => void decideApproval("once"));
+  $<HTMLButtonElement>("#btn-approve-once").addEventListener(
+    "click",
+    () => void decideApproval("once"),
+  );
   approveScopeBtn.addEventListener("click", () => void decideApproval("scope"));
-  $<HTMLButtonElement>("#btn-deny").addEventListener("click", () => void decideApproval("deny"));
+  $<HTMLButtonElement>("#btn-deny").addEventListener(
+    "click",
+    () => void decideApproval("deny"),
+  );
 
   sendBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -1997,7 +2154,9 @@ function wireUi(): void {
     const meta = ev.metaKey || ev.ctrlKey;
     const typing =
       ev.target instanceof HTMLElement &&
-      (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA" || ev.target.isContentEditable);
+      (ev.target.tagName === "INPUT" ||
+        ev.target.tagName === "TEXTAREA" ||
+        ev.target.isContentEditable);
 
     // 审批 sheet：Enter 允许一次、Esc 拒绝（优先级高于其它弹层）。
     if (approvalDialog.open) {
@@ -2128,7 +2287,8 @@ function startLoginPolling(uuid: string): void {
       if (cookie) {
         await finishLogin(uuid, cookie);
       } else {
-        loginStatusEl.textContent = "等待你在登录窗口里完成登录…（每 2 秒检查一次）";
+        loginStatusEl.textContent =
+          "等待你在登录窗口里完成登录…（每 2 秒检查一次）";
       }
     } catch (err) {
       const msg = String(err);
@@ -2171,7 +2331,8 @@ async function finishLogin(uuid: string, cookie: string): Promise<void> {
     loginGoBtn.disabled = false;
     loginErrorEl.hidden = false;
     loginErrorEl.textContent = String(err);
-    loginStatusEl.textContent = "落库失败，登录窗口已关闭；可以重试，或手动粘贴 cookie。";
+    loginStatusEl.textContent =
+      "落库失败，登录窗口已关闭；可以重试，或手动粘贴 cookie。";
   }
 }
 
@@ -2192,7 +2353,11 @@ async function boot(): Promise<void> {
 /** 让 ⌘F/⌘N 之类的输入框原生行为受到控制（不做浏览器查找条）。 */
 function chromeCompat(): void {
   document.addEventListener("selectstart", (ev) => {
-    if (ev.target instanceof HTMLElement && ev.target.closest(".msg, input, textarea, .txt")) return;
+    if (
+      ev.target instanceof HTMLElement &&
+      ev.target.closest(".msg, input, textarea, .txt")
+    )
+      return;
     ev.preventDefault();
   });
 }

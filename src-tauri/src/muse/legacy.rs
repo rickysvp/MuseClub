@@ -1929,21 +1929,30 @@ impl MuseNoiseConn {
         return Vec::new();
       }
     };
-    let Some(arr) = val
+    // 上游把待办包在 { ok, result: { pending: [...] } } 里，先剥 result 再找数组。
+    let root = unwrap_muse_api_result(&val).unwrap_or(&val).clone();
+    let Some(arr) = root
       .get("pending_approvals")
-      .or_else(|| val.get("pending"))
-      .or_else(|| val.get("approvals"))
-      .or_else(|| val.get("items"))
+      .or_else(|| root.get("pending"))
+      .or_else(|| root.get("approvals"))
+      .or_else(|| root.get("items"))
       .or_else(|| {
-        val.get("data").and_then(|d| {
+        root.get("data").and_then(|d| {
           d.get("pending_approvals")
             .or_else(|| d.get("pending"))
             .or_else(|| d.get("approvals"))
         })
       })
       .and_then(|v| v.as_array())
+      .or_else(|| root.as_array())
       .or_else(|| val.as_array())
     else {
+      eprintln!(
+        "[muse-approval] /approvals 里没有待办数组，原文键: {:?}",
+        root
+          .as_object()
+          .map(|o| o.keys().cloned().collect::<Vec<_>>())
+      );
       return Vec::new();
     };
     let mut out = Vec::new();
@@ -2053,6 +2062,20 @@ impl MuseNoiseConn {
   }
 }
 
+/// 上游会把文件名用 U+2068/U+2069 之类的方向隔离符包起来（文件名 · 1 KB），
+/// 直接显示会变成一堆看不见的空白，卡片上很难看，落库前统一清掉。
+fn strip_invisible_dir_marks(input: &str) -> String {
+  input
+    .chars()
+    .filter(|c| {
+      !matches!(
+        c,
+        '\u{2066}'..='\u{2069}' | '\u{202a}'..='\u{202e}' | '\u{200e}' | '\u{200f}'
+      )
+    })
+    .collect()
+}
+
 fn map_muse_decision_option(raw: &str) -> DirectApprovalOption {
   let clean = raw.trim().to_ascii_lowercase();
   let (label, wire_decision, destructive) = match clean.as_str() {
@@ -2073,37 +2096,96 @@ fn map_muse_decision_option(raw: &str) -> DirectApprovalOption {
 
 fn build_muse_approval_request(item: &Value, approval_id: String) -> DirectApprovalRequest {
   let display = item.get("display");
-  let title = display
-    .and_then(|d| {
-      d.get("title")
-        .or_else(|| d.get("heading"))
-        .or_else(|| d.get("label"))
+  let pick_str = |key: &str| -> Option<&str> {
+    display
+      .and_then(|d| d.get(key))
+      .and_then(|v| v.as_str())
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+  };
+  // 上游归一化后：card_title 是问句（"Accept 1 file from Liu Ricky?"），
+  // display_name 是中文短名（"来自联系人的文件"），permission_question.text 也是问句。
+  let title = pick_str("display_name")
+    .or_else(|| pick_str("card_title"))
+    .or_else(|| {
+      display
+        .and_then(|d| d.get("permission_question"))
+        .and_then(|q| q.get("text"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     })
-    .or_else(|| item.get("title"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|s| !s.is_empty());
-  let desc = display
-    .and_then(|d| {
-      d.get("summary")
-        .or_else(|| d.get("description"))
-        .or_else(|| d.get("subtitle"))
-    })
-    .or_else(|| item.get("summary"))
-    .or_else(|| item.get("description"))
-    .or_else(|| item.get("command"))
-    .or_else(|| item.get("destination"))
-    .or_else(|| item.get("connector_slug"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|s| !s.is_empty());
+    .or_else(|| pick_str("summary_title"))
+    .or_else(|| {
+      display
+        .and_then(|d| {
+          d.get("title")
+            .or_else(|| d.get("heading"))
+            .or_else(|| d.get("label"))
+        })
+        .or_else(|| item.get("title"))
+        .or_else(|| item.get("display_name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    });
+  let desc = pick_str("action_description")
+    .or_else(|| pick_str("rich_explanation"))
+    .or_else(|| pick_str("short_explanation"))
+    .or_else(|| {
+      display
+        .and_then(|d| {
+          d.get("summary")
+            .or_else(|| d.get("description"))
+            .or_else(|| d.get("subtitle"))
+        })
+        .or_else(|| item.get("summary"))
+        .or_else(|| item.get("description"))
+        .or_else(|| item.get("action_description"))
+        .or_else(|| item.get("command"))
+        .or_else(|| item.get("connector_slug"))
+        .or_else(|| item.get("requester_source"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    });
 
-  let summary = match (title, desc) {
-    (Some(t), Some(d)) if t != d => format!("{t}：{d}"),
-    (Some(t), _) => t.to_string(),
+  // 标题已经当成对话框抬头（display_hint）显示，正文里就不再重复一遍名字。
+  let short_name = pick_str("display_name");
+  let mut summary = match (title, desc) {
+    (Some(t), Some(d)) if t != d && Some(t) != short_name => format!("{t}：{d}"),
     (_, Some(d)) => d.to_string(),
+    (Some(t), _) => t.to_string(),
     _ => "Muse 请求授权确认".to_string(),
   };
+  // 具体内容（发件人、文件名…）逐行补在后面，对话框会按行列条目。
+  let mut extras: Vec<String> = Vec::new();
+  let preview = item
+    .get("payload_preview")
+    .and_then(|v| v.as_str())
+    .or_else(|| {
+      item
+        .get("payload")
+        .and_then(|p| {
+          p.get("connector_payload")
+            .or_else(|| p.get("fs_payload"))
+            .or_else(|| p.get("shell_payload"))
+        })
+        .and_then(|c| c.get("payload_preview"))
+        .and_then(|v| v.as_str())
+    })
+    .map(str::trim)
+    .filter(|s| !s.is_empty());
+  if let Some(preview) = preview {
+    extras.push(preview.to_string());
+  }
+  for line in extras {
+    if !summary.contains(&line) {
+      summary.push('\n');
+      summary.push_str(&line);
+    }
+  }
+  let summary = strip_invisible_dir_marks(&summary);
 
   let mut options = Vec::new();
   let mut resolved_scope: Option<String> = None;
@@ -2182,7 +2264,7 @@ fn build_muse_approval_request(item: &Value, approval_id: String) -> DirectAppro
     .or_else(|| item.get("expected_message_revision"))
     .and_then(|v| v.as_i64());
 
-  let hint_parts: Vec<&str> = ["approval_type", "tool_name", "action_type"]
+  let hint_parts: Vec<String> = ["approval_type", "tool_name", "action_type"]
     .into_iter()
     .filter_map(|k| {
       item
@@ -2190,12 +2272,13 @@ fn build_muse_approval_request(item: &Value, approval_id: String) -> DirectAppro
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
     })
     .collect();
-  let display_hint = if hint_parts.is_empty() {
-    None
-  } else {
+  let display_hint = if !hint_parts.is_empty() {
     Some(hint_parts.join(" | "))
+  } else {
+    pick_str("display_name").map(ToString::to_string)
   };
 
   let clean_session_id = item
@@ -6550,6 +6633,29 @@ where
 /// 与发送链路共用同一个 Noise 通道和出口；返回 `result` 下的原样 JSON，
 /// 供上层做「补拉历史」——Muse 的视频生成是异步的，成片消息往往在我们
 /// 的流式通道关闭之后才落到历史里，只靠流式事件是看不到的。
+/// 打一个路径，把 HTTP 状态和原文都吐出来（探针用：找审批到底在哪个端点）。
+pub async fn fetch_raw_path(
+  account_uuid: &str,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  path: &str,
+) -> Result<(u64, String), String> {
+  let client = super::http::build_protocol_http_client(proxy_url, 20)?;
+  let mut conn = match connect_muse_noise(&client, account_uuid, proxy_url, cookie_header).await {
+    ProtocolOutcome::Ok(conn) => conn,
+    ProtocolOutcome::NeedsAuth(msg) => return Err(msg),
+    ProtocolOutcome::FallbackWebView(msg) => return Err(msg),
+    ProtocolOutcome::NeedsApproval { .. } => return Err("连网关时返回了审批态".to_string()),
+  };
+  let (status, val) = conn
+    .unary_json(SERVICE_SENTINEL, "GET", path, &[], Duration::from_secs(15))
+    .await?;
+  Ok((
+    status,
+    serde_json::to_string_pretty(&val).unwrap_or_default(),
+  ))
+}
+
 /// 把 `/api/session/list` 的原文原样返回（探针用：判断上游有没有「群聊」这种会话形态）。
 pub async fn fetch_sessions_debug(
   account_uuid: &str,

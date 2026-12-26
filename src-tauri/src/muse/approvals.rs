@@ -50,7 +50,6 @@ pub async fn fetch_pending(
 ) -> Result<Vec<DirectApprovalRequest>, String> {
   let mut conn = connect(account_uuid, proxy_url, cookie_header).await?;
   let rows = conn.fetch_all_pending_approvals().await;
-  eprintln!("[muse-approval] 待审批 {} 条", rows.len());
   Ok(rows)
 }
 

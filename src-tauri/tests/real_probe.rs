@@ -426,3 +426,90 @@ fn real_sessions_probe() {
     }
   }
 }
+
+/// 试探审批端点：挨个打候选路径，打印状态与原文。
+///   cargo test --offline --test real_probe real_approval_paths_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_approval_paths_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  for account in accounts.iter().filter(|a| a.cookie_fingerprint.is_some()) {
+    let cookie = store.cookie(&account.id).expect("cookie").expect("empty");
+    let proxy = account
+      .proxy_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(|u| url::Url::parse(u).expect("proxy"));
+    println!("\n[apath] ===== 账号 {} =====", &account.id[..8]);
+    for path in [
+      "/approvals",
+      "/api/approvals",
+      "/approvals?status=pending",
+      "/approvals/pending",
+      "/api/approvals?status=pending",
+    ] {
+      match rt.block_on(muse_manager_lib::muse::legacy::fetch_raw_path(
+        &account.id,
+        proxy.as_ref(),
+        &cookie,
+        path,
+      )) {
+        Ok((status, body)) => println!(
+          "[apath] {path} → HTTP {status}\n{}\n",
+          &body[..body.len().min(800)]
+        ),
+        Err(err) => println!("[apath] {path} → err {err}"),
+      }
+    }
+  }
+}
+
+/// 把 /approvals 的第一条原文完整打出来（为了把字段映射对）。
+#[test]
+#[ignore]
+fn real_approval_dump_probe() {
+  let dir = app_dir();
+  let store =
+    Store::open(&dir.join("accounts.db"), &dir.join("secrets/field.key")).expect("open store");
+  muse_manager_lib::net::egress::set_allow_direct(store.settings().allow_direct);
+  let accounts = store.list_accounts().expect("list accounts");
+  let rt = tokio::runtime::Runtime::new().expect("runtime");
+  let account = accounts
+    .iter()
+    .find(|a| a.cookie_fingerprint.is_some())
+    .expect("account");
+  let cookie = store.cookie(&account.id).expect("cookie").expect("empty");
+  let proxy = account
+    .proxy_url
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|u| url::Url::parse(u).expect("proxy"));
+  let (status, body) = rt
+    .block_on(muse_manager_lib::muse::legacy::fetch_raw_path(
+      &account.id,
+      proxy.as_ref(),
+      &cookie,
+      "/approvals",
+    ))
+    .expect("fetch");
+  println!("[dump] HTTP {status}");
+  std::fs::write("/tmp/approvals-raw.json", &body).expect("write");
+  let val: serde_json::Value = serde_json::from_str(&body).expect("json");
+  let first = val
+    .get("result")
+    .and_then(|r| r.get("pending"))
+    .and_then(|p| p.as_array())
+    .and_then(|a| a.first())
+    .cloned();
+  println!(
+    "[dump] 第一条:\n{}",
+    serde_json::to_string_pretty(&first).unwrap_or_default()
+  );
+}
