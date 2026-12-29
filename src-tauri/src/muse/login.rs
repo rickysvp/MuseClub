@@ -100,6 +100,16 @@ impl LoginManager {
     if !self.is_open(app, uuid) {
       return Err("登录窗口已关闭，请重新点「开始登录」".to_string());
     }
+    // 登录阶段还没有账号级代理，fail-closed 下唯一的联网路径是全局直连放行。
+    // 不能像以前那样静默返回 None：否则用户在弹窗里登录成功，前端仍永远停在
+    // 「等待你在登录窗口里完成登录」。返回带标记的错误，让前端给出一键放行。
+    if !crate::net::egress::direct_allowed() {
+      eprintln!("[login] 出口被拦截：allow_direct=false，登录态校验无法发出");
+      return Err(
+        "EGRESS_BLOCKED:严格出口模式下无法校验登录态。点「允许直连并继续」后重试，或改用「粘贴 Cookie 手动添加」。"
+          .to_string(),
+      );
+    }
     let cookies = read_raw(app, uuid).await?;
     let Some(header) = cookie_header_from(&cookies) else {
       return Ok(None);
@@ -107,10 +117,6 @@ impl LoginManager {
     // 关键：muse.ai 在「未登录」时也会下发一批 hatch_native_auth_* cookie，
     // 所以「有 cookie」≠「登录了」。唯一可靠的判据是 /api/auth/check 返回 200。
     if !self.should_probe(uuid) {
-      return Ok(None);
-    }
-    if !crate::net::egress::direct_allowed() {
-      eprintln!("[login] 直连未放行，无法校验登录态（严格模式下请手动导入 cookie）");
       return Ok(None);
     }
     match super::legacy::auth_check(None, &header).await {

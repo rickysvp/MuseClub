@@ -79,6 +79,9 @@ const loginForm = $<HTMLFormElement>("#login-form");
 const loginStatusEl = $<HTMLParagraphElement>("#login-status");
 const loginErrorEl = $<HTMLParagraphElement>("#login-error");
 const loginGoBtn = $<HTMLButtonElement>("#btn-login-go");
+const loginAllowDirectBtn = $<HTMLButtonElement>(
+  "#btn-login-allow-direct",
+);
 const editDialog = $<HTMLDialogElement>("#edit-dialog");
 const editForm = $<HTMLFormElement>("#edit-form");
 const editErrorEl = $<HTMLParagraphElement>("#edit-error");
@@ -1218,6 +1221,8 @@ function setBusy(dialog: HTMLDialogElement, busy: boolean): void {
 function openLoginSheet(): void {
   loginForm.reset();
   loginErrorEl.hidden = true;
+  loginAllowDirectBtn.hidden = true;
+  loginAllowDirectBtn.disabled = false;
   loginStatusEl.textContent =
     "点「开始登录」会弹出一个独立窗口，在里面登录 muse.ai 即可。";
   $<HTMLInputElement>("#l-alias").value = `账号 ${state.accounts.length + 1}`;
@@ -2131,6 +2136,22 @@ function wireUi(): void {
     void abandonLogin();
   });
 
+  loginAllowDirectBtn.addEventListener("click", () => {
+    void (async () => {
+      loginAllowDirectBtn.disabled = true;
+      try {
+        await api.settingsSet({ allowDirect: true });
+        loginAllowDirectBtn.hidden = true;
+        loginStatusEl.textContent =
+          "已放行本机直连，正在继续检测登录状态…";
+      } catch (err) {
+        loginAllowDirectBtn.disabled = false;
+        loginErrorEl.hidden = false;
+        loginErrorEl.textContent = `放行失败：${String(err)}`;
+      }
+    })();
+  });
+
   loginDialog.addEventListener("cancel", (ev) => {
     ev.preventDefault();
     void abandonLogin();
@@ -2346,6 +2367,7 @@ function stopLoginPolling(): void {
     window.clearInterval(loginPollTimer);
     loginPollTimer = null;
   }
+  loginAllowDirectBtn.hidden = true;
 }
 
 async function abandonLogin(): Promise<void> {
@@ -2373,6 +2395,7 @@ function startLoginPolling(uuid: string): void {
     try {
       const cookie = await api.loginCheck(uuid);
       if (loginUuid !== uuid) return;
+      loginAllowDirectBtn.hidden = true;
       if (cookie) {
         await finishLogin(uuid, cookie);
       } else {
@@ -2386,9 +2409,16 @@ function startLoginPolling(uuid: string): void {
         stopLoginPolling();
         loginUuid = null;
         loginGoBtn.disabled = false;
+        loginAllowDirectBtn.hidden = true;
         const bar = loginDialog.querySelector<HTMLElement>(".sheet-progress");
         if (bar) bar.hidden = true;
         loginStatusEl.textContent = msg;
+      } else if (msg.includes("EGRESS_BLOCKED")) {
+        // fail-closed 拦住登录态校验：给出一键放行，而不是让界面永远转圈。
+        loginAllowDirectBtn.hidden = false;
+        loginStatusEl.textContent = msg
+          .replace(/^.*EGRESS_BLOCKED:?/, "")
+          .trim();
       } else {
         loginStatusEl.textContent = `检查失败：${msg}`;
       }
